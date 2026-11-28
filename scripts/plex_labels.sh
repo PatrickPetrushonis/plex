@@ -41,6 +41,10 @@
 #                         the get stage). Needs PLEX_TOKEN and PLEX_URL. Optional:
 #                         PLEX_LIBRARY (one library title; omit to search all show and movie
 #                         libraries). ARGS pass through: --dry-run, --library, --url, --log.
+#
+# Credentials (MAL_CLIENT_ID, TMDB_API_KEY, PLEX_URL, PLEX_TOKEN) are read from
+# ~/.config/plex_env when that file exists; PLEX_ENV_FILE names another path. Values in
+# the file replace the same names already in the environment.
 set -euo pipefail
 
 if (( BASH_VERSINFO[0] < 4 )); then
@@ -58,6 +62,11 @@ if [[ $EUID -eq 0 ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLEX_ENV_FILE="${PLEX_ENV_FILE:-$HOME/.config/plex_env}"
+if [[ -f "$PLEX_ENV_FILE" ]]; then
+    # shellcheck source=/dev/null
+    source "$PLEX_ENV_FILE"
+fi
 DATA_DIR="${SCRIPT_DIR}/../data"
 FOLDERS_CSV="${DATA_DIR}/plex_folders.csv"
 LABELS_CSV="${DATA_DIR}/plex_labels.csv"
