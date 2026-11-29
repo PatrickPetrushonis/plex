@@ -21,3 +21,6 @@ data/*.csv
 data/*.tsv
 data/cache/
 *.lock
+
+# Run output the scripts write beside themselves
+scripts/Logs/
