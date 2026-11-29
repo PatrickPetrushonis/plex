@@ -38,8 +38,8 @@
 #
 # Notes:
 #   * Requires bash 4.0+, ffmpeg (built with the zscale and tonemap filters),
-#     ffprobe, python3, flock, find, grep, sed, awk, iconv, and media_progress.sh
-#     subtitle_join.py and subtitle_ocr.py alongside this script. VobSub subtitles
+#     ffprobe, python3, flock, find, grep, sed, awk, iconv, sha256sum, and media_progress.sh
+#     subtitle_join.py, subtitle_ocr.py and subtitle_profile.sh alongside this script. VobSub subtitles
 #     (.idx and .sub) also need tesseract with the language data for each target
 #     language, and Pillow for python3; without them the VobSub files are reported
 #     and left alone, and the encode goes on
@@ -310,6 +310,7 @@ require iconv
 require find
 require grep
 require awk
+require sha256sum
 
 # Loaded before the lock and log exist, so a missing or mismatched file leaves
 # nothing behind.
@@ -343,6 +344,8 @@ declare -F canon_lang >/dev/null || {
 # report_unclaimed_sidecars(), subtitle_track_type(), subtitle_track_key(),
 # verify_subtitle_count() and build_external_subtitle_args() come from
 # subtitle_mux.sh (same directory).
+# shellcheck source=./subtitle_profile.sh
+source "$(dirname "${BASH_SOURCE[0]}")/subtitle_profile.sh"
 # shellcheck source=./subtitle_mux.sh
 source "$(dirname "${BASH_SOURCE[0]}")/subtitle_mux.sh"
 
@@ -2008,7 +2011,7 @@ process_file() {
             _part_lines+=("$line")
             EXTSUB_LINES+=("$line")
             PART_SUB_LINES+=("${_pi} ${line}")
-        done < <(discover_sidecar_subs "${CURRENT_PARTS[$_pi]}")
+        done < <(discover_sidecar_subs "${CURRENT_PARTS[$_pi]}" | review_sidecar_subs)
 
         # VobSub pairs for the languages and types the text sidecars did not cover.
         # Each is read by OCR into a SubRip file under SUB_TMP_DIR; EXTSUB_LINES keeps

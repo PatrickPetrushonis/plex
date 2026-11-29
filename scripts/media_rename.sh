@@ -41,7 +41,8 @@
 #   • Only one run may target a given <target_dir> at a time; a second run
 #     against the same directory exits immediately instead of racing on
 #     shared rename targets (see "Concurrency lock" below)
-#   • Requires video_exts.sh, lang_table.sh and lang_table.tsv alongside this script.
+#   • Requires video_exts.sh, lang_table.sh, lang_table.tsv and subtitle_profile.sh
+#     alongside this script.
 #     Subtitle language tags are normalized against them: .eng.srt and
 #     .fre.srt become .en.srt and .fr.srt
 #   • Subtitle modifiers are only ever written as cc, sdh, or forced, the
@@ -204,13 +205,17 @@
 #   Track-numbered subtitles: a subtitle under a show folder named only
 #   "<track> <language>" ("2 English", "3_English") takes its episode from the
 #   nearest ancestor folder that carries an SxxEyy token, its language from
-#   lang_table.sh, and its modifier from how that folder's track subtitles of
-#   the same language compare: of two, the one with more lines containing [ or
-#   ] is the closed-caption one ("Series - SxxEyy.en.cc.srt") and the other the
-#   plain one ("Series - SxxEyy.en.srt"); equal counts fall back to the
-#   byte-order sort of the names, first plain, second cc. The track number
-#   itself is ignored. A third or later track, or a language not in
-#   lang_table.sh, is skipped. With no SxxEyy ancestor the file is an extra.
+#   lang_table.sh, and its modifier from the content of that folder's track
+#   subtitles of the same language (subtitle_profile.sh), never from the track
+#   number. In order: a file byte-identical to an earlier one is a duplicate and
+#   stays in place; a file with fewer cues than FORCED_MAX_PERCENT of the largest
+#   is the forced track ("Series - SxxEyy.en.forced.srt", needs two or more
+#   different files); of the full tracks left, the one with the fewest lines
+#   holding [ ] ( ) or a music note is the plain one ("Series - SxxEyy.en.srt")
+#   and the one with the most is the closed-caption one ("Series - SxxEyy.en.cc.srt");
+#   equal counts give plain to the first name and cc to the next. Any further track
+#   is skipped. A language not in lang_table.sh is skipped. With no SxxEyy ancestor
+#   the file is an extra.
 #
 #   Subtitles below their video: a subtitle in a folder with no video of its
 #   own, named only by a language ("English", "2 English", "English.forced")
@@ -218,7 +223,7 @@
 #   belongs to the nearest folder above it that directly holds exactly one
 #   video. It is renamed after that video's final name plus the language tag
 #   and moved beside it, in a pass after the file pass; of two tracks of one
-#   language the one with more bracketed lines is ".cc" (see Track-numbered
+#   language the one with more marked lines is ".cc" (see Track-numbered
 #   subtitles). If that video was not renamed (collision or no match), or the
 #   nearest folder with videos holds several, the subtitle is NO MATCH. With
 #   -F these subtitles are handled as before.
@@ -282,6 +287,7 @@ require flock
 require grep
 require sed
 require sha256sum
+require cmp
 grep -oP 'x' <<< 'x' &>/dev/null || {
     echo "ERROR: grep must support -P (PCRE); GNU grep on Ubuntu/Debian has this by default" >&2
     exit 1
@@ -370,6 +376,14 @@ source "${SCRIPT_DIR}/lang_table.sh"
 # shellcheck source=./video_exts.sh
 source "${SCRIPT_DIR}/video_exts.sh"
 
+# Subtitle measurement (subtitle_profile.sh, alongside this script).
+[[ -r "${SCRIPT_DIR}/subtitle_profile.sh" ]] || {
+    echo "ERROR: subtitle_profile.sh not found next to this script (${SCRIPT_DIR})" >&2
+    exit 1
+}
+# shellcheck source=./subtitle_profile.sh
+source "${SCRIPT_DIR}/subtitle_profile.sh"
+
 # Name parsing (media_rename_parse.sh, alongside this script): the functions that turn
 # a raw name into a Plex name. It reads LANG_ALIASES, SUPPORTED_SUB_LANGS and
 # TARGET_DIR, all set before any of its functions run.
@@ -424,6 +438,7 @@ FAILED=0
 DELETED=0
 DELETE_PREVIEWED=0
 DELETE_STATE=""
+DUPLICATES=0
 
 # Log setup. The log is written directly to its final path: a rename pass is
 # idempotent (already-correct names are left alone on a re-run), so an
@@ -455,6 +470,16 @@ report_skip() {
     echo "SKIPPING ($1): $2"
     log "SKIPPED ($1): $2"
     SKIPPED=$(( SKIPPED + 1 ))
+}
+
+# Reports a subtitle left in place because another file already holds the same
+# bytes: prints and logs it and counts it as a duplicate. It is not a skip,
+# since nothing needs a person, so it does not change the -x exit status.
+# Arguments: file name, the file it duplicates.
+report_duplicate() {
+    echo "DUPLICATE (identical to $2; left in place): $1"
+    log "DUPLICATE: $1 = $2"
+    DUPLICATES=$(( DUPLICATES + 1 ))
 }
 
 # Deletes a subtitle in an unsupported language (not in SUPPORTED_SUB_LANGS):
@@ -526,6 +551,23 @@ attempt_rename() {
             return 0
         fi
         if (( ! FORCE )); then
+            # A subtitle whose target holds the same bytes is a duplicate, not a
+            # conflict. One whose content differs is still skipped, with both
+            # files measured so the choice between them can be made from the log.
+            if [[ "$label" == "Subtitle" && -f "$new" ]]; then
+                if cmp -s -- "$old" "$new"; then
+                    report_duplicate "$old_base" "$new_base"
+                    return 0
+                fi
+                local old_cues old_marks
+                subtitle_profile "$old"
+                old_cues="$SUB_CUES"; old_marks="$SUB_MARKS"
+                subtitle_profile "$new"
+                echo "SKIPPING (rename target already exists with different content; $old_base has $old_cues cues and $old_marks marked lines, $new_base has $SUB_CUES and $SUB_MARKS): $new_base"
+                log "SKIPPED (collision, different content): $old_base -> $new_base"
+                SKIPPED=$(( SKIPPED + 1 ))
+                return 0
+            fi
             echo "SKIPPING (rename target already exists, use -f to overwrite): $new_base"
             log "SKIPPED (collision): $old_base -> $new_base"
             SKIPPED=$(( SKIPPED + 1 ))
@@ -770,27 +812,24 @@ ancestor_episode_token() {
     return 0
 }
 
-# Counts the lines of FILE that contain a square bracket, the mark of a
-# closed-caption track's sound descriptions. Prints the count, 0 for an
-# unreadable file. Sets nothing.
-count_bracket_lines() {
-    local n
-    n="$(LC_ALL=C grep -a -c '[][]' -- "$1" 2>/dev/null)" || true
-    printf '%s' "${n:-0}"
-}
-
-# Fills TRACK_RANK for every track subtitle in DIR, keyed by full path: the
-# position (0, 1, ...) of the file among DIR's track subtitles of the same
-# language and extension. Two tracks are told apart by content: the one with
-# more bracketed lines (count_bracket_lines) is rank 1, the closed-caption
-# track. Equal counts, or any other number of tracks, fall back to the
-# byte-order sort of the file names. Run once per folder and extension before
-# its first file moves, so a later file is still ranked against the files that
-# were there at the start. Arguments: directory. Reads FILE_EXT_LOWER.
+# Fills TRACK_RANK for every track subtitle in DIR, keyed by full path, with what
+# the file is among DIR's track subtitles of the same language and extension:
+# "plain", "cc", "forced", "duplicate" (byte-identical to an earlier file, which
+# TRACK_DUP_OF names) or "extra" (a further track that has no name left). The
+# content decides (subtitle_profile); the byte-order of the names only breaks a tie:
+#   1. a file with the same hash as an earlier one is a duplicate;
+#   2. of the other files, one with fewer cues than FORCED_MAX_PERCENT of the largest
+#      is forced (only when two or more different files exist); a second forced
+#      file is extra;
+#   3. of the full tracks left, the fewest marked lines is plain and the most is cc;
+#      equal counts give plain to the first name and cc to the next; the rest are extra.
+# Run once per folder and extension before its first file moves, so a later file is
+# still ranked against the files that were there at the start. Arguments: directory.
+# Reads FILE_EXT_LOWER.
 rank_track_subtitles() {
-    local dir="$1" f sib lang group i n
-    local -A members=()
-    local -a list=()
+    local dir="$1" f sib lang group u dup max forced_seen plain cc m_f m_best
+    local -A members=() cues=() marks=() hashes=()
+    local -a list=() uniq=() full=()
     TRACK_RANKED["$dir|$FILE_EXT_LOWER"]=1
     while IFS= read -r -d '' f; do
         sib="$(strip_junk_prefixes "${f##*/}")"
@@ -802,18 +841,51 @@ rank_track_subtitles() {
     done < <(find "$dir" -maxdepth 1 -type f -iname "*.${FILE_EXT_LOWER}" -print0 | LC_ALL=C sort -z)
     for lang in "${!members[@]}"; do
         group="${members[$lang]}"
-        list=()
+        list=(); uniq=(); full=()
         while [[ -n "$group" ]]; do
             list+=("${group%%$'\x1f'*}")
             group="${group#*$'\x1f'}"
         done
-        for i in "${!list[@]}"; do TRACK_RANK["${list[$i]}"]="$i"; done
-        if (( ${#list[@]} == 2 )); then
-            n=$(( $(count_bracket_lines "${list[0]}") - $(count_bracket_lines "${list[1]}") ))
-            if (( n > 0 )); then
-                TRACK_RANK["${list[0]}"]=1; TRACK_RANK["${list[1]}"]=0
+        max=0
+        for f in "${list[@]}"; do
+            subtitle_profile "$f"
+            cues["$f"]="$SUB_CUES"; marks["$f"]="$SUB_MARKS"; hashes["$f"]="$SUB_HASH"
+            dup=""
+            for u in ${uniq[@]+"${uniq[@]}"}; do
+                if [[ -n "$SUB_HASH" && "${hashes[$u]}" == "$SUB_HASH" ]]; then dup="$u"; break; fi
+            done
+            if [[ -n "$dup" ]]; then
+                TRACK_RANK["$f"]="duplicate"; TRACK_DUP_OF["$f"]="$dup"
+                continue
             fi
-        fi
+            uniq+=("$f")
+            if (( SUB_CUES > max )); then max="$SUB_CUES"; fi
+        done
+        forced_seen=0
+        for f in ${uniq[@]+"${uniq[@]}"}; do
+            if (( ${#uniq[@]} > 1 )) && subtitle_is_forced_size "${cues[$f]}" "$max"; then
+                if (( forced_seen )); then TRACK_RANK["$f"]="extra"; else TRACK_RANK["$f"]="forced"; forced_seen=1; fi
+            else
+                full+=("$f")
+            fi
+        done
+        plain=""; cc=""
+        for f in ${full[@]+"${full[@]}"}; do
+            m_f="${marks[$f]}"
+            if [[ -z "$plain" ]]; then plain="$f"; m_best="$m_f"
+            elif (( m_f < m_best )); then plain="$f"; m_best="$m_f"; fi
+        done
+        for f in ${full[@]+"${full[@]}"}; do
+            [[ "$f" == "$plain" ]] && continue
+            m_f="${marks[$f]}"
+            if [[ -z "$cc" ]]; then cc="$f"; m_best="$m_f"
+            elif (( m_f > m_best )); then cc="$f"; m_best="$m_f"; fi
+        done
+        for f in ${full[@]+"${full[@]}"}; do
+            if [[ "$f" == "$plain" ]]; then TRACK_RANK["$f"]="plain"
+            elif [[ "$f" == "$cc" ]]; then TRACK_RANK["$f"]="cc"
+            else TRACK_RANK["$f"]="extra"; fi
+        done
     done
     return 0
 }
@@ -822,10 +894,11 @@ rank_track_subtitles() {
 # that sits under a show folder: the episode comes from the nearest ancestor
 # folder (ancestor_episode_token) and the language from lang_table.sh. The
 # track number itself is ignored; the file's rank (rank_track_subtitles) sets
-# the modifier: rank 0 is plain, rank 1 is cc, a third or later is skipped.
+# the modifier: plain, cc or forced; a duplicate and an extra track are not named.
 # Sets TRACK_STATUS to "none" (the name has another shape, or no ancestor
 # carries an episode, so the file is handled as before), "ok" (SUB_LANG_TAG
-# and TRACK_NAME are set) or "skip" (TRACK_REASON says why). Arguments:
+# and TRACK_NAME are set), "dup" (TRACK_REASON names the file it duplicates) or
+# "skip" (TRACK_REASON says why). Arguments:
 # stripped name, directory. Reads FILE_PATH.
 plan_track_subtitle() {
     local name="$1" dir="$2" word lang mod rank
@@ -840,11 +913,13 @@ plan_track_subtitle() {
         return 0
     fi
     [[ -n "${TRACK_RANKED[$dir|$FILE_EXT_LOWER]:-}" ]] || rank_track_subtitles "$dir"
-    rank="${TRACK_RANK[$FILE_PATH]:-0}"
+    rank="${TRACK_RANK[$FILE_PATH]:-plain}"
     case "$rank" in
-        0) mod="" ;;
-        1) mod=".cc" ;;
-        *) TRACK_STATUS="skip"; TRACK_REASON="more than two '${word}' subtitle tracks for one episode"; return 0 ;;
+        plain) mod="" ;;
+        cc) mod=".cc" ;;
+        forced) mod=".forced" ;;
+        duplicate) TRACK_STATUS="dup"; TRACK_REASON="${TRACK_DUP_OF[$FILE_PATH]##*/}"; return 0 ;;
+        *) TRACK_STATUS="skip"; TRACK_REASON="more than one different '${word}' track beyond plain, cc and forced for one episode"; return 0 ;;
     esac
     TRACK_STATUS="ok"; TRACK_NAME="$ANC_TOKEN"; SUB_LANG_TAG=".${lang}${mod}"
     return 0
@@ -988,7 +1063,8 @@ list_media_files() { list_ext_files "$ALL_EXTS" "$TARGET_DIR"; }
 build_episode_stems < <(list_media_files)
 
 declare -A SHOW_FALLBACK_NAME=()   # show folder -> "Series (YYYY)" to rename it to when its own name has no year but an episode's file name did
-declare -A TRACK_RANK=()           # track subtitle path -> its rank among the folder's same-language track subtitles (rank_track_subtitles)
+declare -A TRACK_RANK=()           # track subtitle path -> plain, cc, forced, duplicate or extra, among the folder's same-language track subtitles (rank_track_subtitles)
+declare -A TRACK_DUP_OF=()         # duplicate track subtitle path -> the earlier identical file's path (rank_track_subtitles)
 declare -A TRACK_RANKED=()         # "folder|extension" -> 1 once that folder has been ranked
 declare -a DEFERRED_SUBS=()        # subtitles set aside to be named after their companion video
 declare -A DEFERRED_VIDEO=()       # deferred subtitle path -> its companion video's path
@@ -1077,6 +1153,10 @@ while IFS= read -r -d '' FILE_PATH; do
     TRACK_STATUS="none"
     if (( IS_SUBTITLE )) && [[ -z "$SUB_LANG_TAG" && -n "$SHOW_DIR" ]]; then
         plan_track_subtitle "$WORKING_NAME_STRIPPED" "$FILE_DIR"
+        if [[ "$TRACK_STATUS" == "dup" ]]; then
+            report_duplicate "${FILE_DIR##*/}/$FILE_NAME" "$TRACK_REASON"
+            continue
+        fi
         if [[ "$TRACK_STATUS" == "skip" ]]; then
             report_skip "$TRACK_REASON" "${FILE_DIR##*/}/$FILE_NAME"
             continue
@@ -1299,8 +1379,9 @@ done < <(list_media_files)
 # Deferred subtitle pass: each set-aside subtitle takes its companion video's
 # final name plus its language tag and moves beside it. A tag comes from the
 # subtitle's own dot tag or its language name; a name with no modifier is told
-# from a second track of the same language by rank_track_subtitles (first
-# plain, second ".cc", a third is skipped). A companion whose rename did not
+# from a second track of the same language by rank_track_subtitles (plain, ".cc"
+# or ".forced" by content; a duplicate stays in place, a further track is skipped).
+# A companion whose rename did not
 # succeed leaves its subtitle NO MATCH.
 for FILE_PATH in "${DEFERRED_SUBS[@]}"; do
     FILE_NAME="$(basename "$FILE_PATH")"
@@ -1318,11 +1399,16 @@ for FILE_PATH in "${DEFERRED_SUBS[@]}"; do
             SUB_LANG_TAG=".${TRACK_LANG}${TRACK_MOD}"
         else
             [[ -n "${TRACK_RANKED[$FILE_DIR|$FILE_EXT_LOWER]:-}" ]] || rank_track_subtitles "$FILE_DIR"
-            case "${TRACK_RANK[$FILE_PATH]:-0}" in
-                0) SUB_LANG_TAG=".${TRACK_LANG}" ;;
-                1) SUB_LANG_TAG=".${TRACK_LANG}.cc" ;;
+            case "${TRACK_RANK[$FILE_PATH]:-plain}" in
+                plain) SUB_LANG_TAG=".${TRACK_LANG}" ;;
+                cc) SUB_LANG_TAG=".${TRACK_LANG}.cc" ;;
+                forced) SUB_LANG_TAG=".${TRACK_LANG}.forced" ;;
+                duplicate)
+                    report_duplicate "${FILE_DIR##*/}/$FILE_NAME" "${TRACK_DUP_OF[$FILE_PATH]##*/}"
+                    continue
+                    ;;
                 *)
-                    report_skip "more than two '${TRACK_WORD}' subtitle tracks for one video" "${FILE_DIR##*/}/$FILE_NAME"
+                    report_skip "more than one different '${TRACK_WORD}' track beyond plain, cc and forced for one video" "${FILE_DIR##*/}/$FILE_NAME"
                     continue
                     ;;
             esac
@@ -1415,9 +1501,10 @@ echo "  Deleted:    $DELETED  (subtitles in unsupported languages)"
 (( DRY_RUN )) && echo "  Previewed:  $PREVIEWED  (dry run: nothing written; re-run without -n to rename)"
 echo "  Skipped:    $SKIPPED  (collisions, unconfirmed deletions, unrecognized or surplus subtitle tracks - review manually)"
 echo "  No match:   $NO_MATCH  (no usable year found, or no confirmed series; left untouched)"
+echo "  Duplicates: $DUPLICATES  (identical subtitle files, left in place)"
 echo "  Failed:     $FAILED"
 echo "------------------------------------------"
-log "Batch complete: Renamed=$RENAMED Deleted=$DELETED DeletePreviewed=$DELETE_PREVIEWED Previewed=$PREVIEWED Skipped=$SKIPPED NoMatch=$NO_MATCH Failed=$FAILED"
+log "Batch complete: Renamed=$RENAMED Deleted=$DELETED DeletePreviewed=$DELETE_PREVIEWED Previewed=$PREVIEWED Skipped=$SKIPPED NoMatch=$NO_MATCH Duplicates=$DUPLICATES Failed=$FAILED"
 (( DRY_RUN )) || echo "Log saved to: $LOG_FILE"
 (( FAILED == 0 )) || exit 1
 # With -x, a run that failed nothing but left work for a person exits 2.

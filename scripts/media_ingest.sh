@@ -10,11 +10,14 @@
 #      settle window (-w). A directory that is still changing ends the run with
 #      exit 0; the next run tries again. On a terminal a key press ends the wait
 #      early and skips the check for that run.
-#   2. Preview: media_rename.sh -n -x on the whole directory. A skipped, unmatched or
-#      to-be-deleted file stops the run with exit 2 before anything changes.
+#   2. Preview: media_rename.sh -n -x on the whole directory. A failure (exit 1)
+#      stops the run before anything changes. A skipped, unmatched or
+#      to-be-deleted file (exit 2) does not stop it: the rename still runs.
 #   3. Rename: media_rename.sh -x with no input attached, so a subtitle-deletion
-#      prompt is answered "no" instead of blocking an unattended run. Any
-#      non-zero exit stops the run before the move.
+#      prompt is answered "no" instead of blocking an unattended run. Every file
+#      that can be renamed is renamed. A failure (exit 1) stops the run before
+#      the move. Exit 2 (a file skipped or left unmatched) stops the run with
+#      exit 2 before the move, after the renames.
 #   4. Classify: media_classify.py names a category folder for each top-level
 #      entry that holds a video file (the categories are listed in
 #      media_categories.sh). An entry it cannot place stays and is listed for
@@ -629,15 +632,17 @@ else
 fi
 if (( PREVIEW_RC != 0 )); then
     if (( PREVIEW_RC == 2 )); then
-        echo "NEEDS A DECISION: the preview skipped, left unmatched or would delete files; nothing was changed."
+        echo "NEEDS A DECISION: the preview skipped, left unmatched or would delete files. A real run still renames every file that can be renamed, then stops before the move."
     else
         echo "FAILED: the preview exited $PREVIEW_RC; nothing was changed." >&2
     fi
     (( DRY_RUN )) && exit "$PREVIEW_RC"
     log "PREVIEW exit $PREVIEW_RC: $SOURCE_DIR"
-    stop_for_review "$PREVIEW_RC" \
-        "media_rename.sh -n -x exited $PREVIEW_RC on $SOURCE_DIR. Resolve the items below, or run media_rename.sh -n on it to see them again." \
-        "$PREVIEW_FILE"
+    if (( PREVIEW_RC != 2 )); then
+        stop_for_review "$PREVIEW_RC" \
+            "media_rename.sh -n -x exited $PREVIEW_RC on $SOURCE_DIR. Resolve the items below, or run media_rename.sh -n on it to see them again." \
+            "$PREVIEW_FILE"
+    fi
 fi
 if (( DRY_RUN )); then
     echo "[DRY RUN] The preview is clean. A real run renames, then sorts every entry of $SOURCE_DIR that holds a video into a category folder under $HOLD_DIR. Categories are chosen from the renamed names, so they are not previewed."
@@ -651,7 +656,7 @@ RENAME_RC=0
 RENAME_FILE="${WORK_DIR}/rename.txt"
 progress_run "Renaming" "$RENAME_SH" -x -O "$OPERATIONAL_DIR" "$SOURCE_DIR" < /dev/null > "$RENAME_FILE" 2>&1 || RENAME_RC=$?
 cat -- "$RENAME_FILE"
-if (( RENAME_RC != 0 )); then
+if (( RENAME_RC != 0 && RENAME_RC != 2 )); then
     echo "STOPPED: media_rename.sh exited $RENAME_RC; nothing was moved." >&2
     log "RENAME exit $RENAME_RC: $SOURCE_DIR"
     stop_for_review "$RENAME_RC" \
@@ -665,6 +670,16 @@ if [[ "$(tree_signature "$SOURCE_DIR")" != "$SIG_SETTLED" ]]; then
     echo "DEFERRED: files under $SOURCE_DIR changed during the rename; nothing was moved, the next run retries."
     log "DEFERRED: $SOURCE_DIR changed during the rename"
     exit 0
+fi
+
+# Exit 2 means every file that could be renamed was renamed and some file was
+# skipped or left unmatched: nothing is moved until a person resolves it.
+if (( RENAME_RC == 2 )); then
+    echo "NEEDS A DECISION: every file that could be renamed was renamed; a skipped or unmatched file remains; nothing was moved."
+    log "RENAME exit 2: $SOURCE_DIR"
+    stop_for_review 2 \
+        "media_rename.sh -x exited 2 on $SOURCE_DIR. Every file that could be renamed was renamed and nothing was moved. Resolve the items below." \
+        "$RENAME_FILE"
 fi
 
 # 4. CLASSIFY AND MOVE

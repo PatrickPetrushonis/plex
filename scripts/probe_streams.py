@@ -189,7 +189,52 @@ def audio_lines(streams, names):
     return lines
 
 
-def sub_lines(streams, sub_langs, names):
+FORCED_MAX_PERCENT = 10  # keep equal to FORCED_MAX_PERCENT in subtitle_profile.sh
+
+
+def forced_sized_indexes(path, streams, sub_langs):
+    """Returns the set of subtitle stream indexes that are forced-sized: text tracks in a
+    target language that no flag or title marks as forced, hearing-impaired, CC or Signs &
+    Songs, where the language has two or more such tracks and this one holds under
+    FORCED_MAX_PERCENT of the packets of the largest. Packet counts need a read of the whole
+    file, so ffprobe -count_packets runs only when a language has two or more candidates.
+    A failed count gives an empty set, which leaves every track as it was."""
+    groups = {}
+    for s in (s for s in streams if s.get('codec_type') == 'subtitle'):
+        tags = s.get('tags', {})
+        title_low = tags.get('title', '').lower()
+        disp = s.get('disposition', {})
+        lang = match_lang(tags.get('language', 'und'))
+        if (s.get('codec_name') in TEXT_RISK or s.get('codec_name') in ASS_NATIVE) \
+                and lang in sub_langs and disp.get('forced', 0) != 1 \
+                and disp.get('hearing_impaired', 0) != 1 \
+                and not any(w in title_low for w in ('sign', 'song', 'forced')) \
+                and not any(t in title_low for t in CC_TERMS):
+            groups.setdefault(lang, []).append(s.get('index', 0))
+    if not any(len(v) > 1 for v in groups.values()):
+        return set()
+    result = subprocess.run(
+        ['ffprobe', '-v', 'error', '-select_streams', 's', '-count_packets',
+         '-show_entries', 'stream=index,nb_read_packets', '-of', 'csv=p=0', path],
+        capture_output=True, text=True)
+    if result.returncode != 0:
+        return set()
+    counts = {}
+    for line in result.stdout.splitlines():
+        parts = line.strip().split(',')
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            counts[int(parts[0])] = int(parts[1])
+    small = set()
+    for indexes in groups.values():
+        known = [i for i in indexes if i in counts]
+        if len(known) < 2:
+            continue
+        largest = max(counts[i] for i in known)
+        small |= {i for i in known if largest > 0 and counts[i] * 100 < largest * FORCED_MAX_PERCENT}
+    return small
+
+
+def sub_lines(streams, sub_langs, names, forced_sized=frozenset()):
     """Returns one SUB line per subtitle stream. is_signs marks a title containing "sign"
     or "song"; is_cc marks the hearing-impaired disposition or a CC_TERMS title."""
     lines = []
@@ -197,7 +242,7 @@ def sub_lines(streams, sub_langs, names):
         lang = s.get('tags', {}).get('language', 'und')
         title_low = s.get('tags', {}).get('title', '').lower()
         disp = s.get('disposition', {})
-        is_forced = int(disp.get('forced', 0) == 1)
+        is_forced = int(disp.get('forced', 0) == 1 or s.get('index', 0) in forced_sized)
         is_hi = int(disp.get('hearing_impaired', 0) == 1)
         is_target = int(match_lang(lang) in sub_langs)
         is_signs = int(any(w in title_low for w in ('sign', 'song')))
@@ -214,7 +259,8 @@ def encode_output(path, sub_langs, names):
         return [f"ERROR ffprobe exited {failure[1]}: {failure[2]}"]
     if failure:
         return [f"ERROR failed to parse ffprobe output: {failure[1]}"]
-    return video_lines(streams) + audio_lines(streams, names) + sub_lines(streams, sub_langs, names)
+    forced_sized = forced_sized_indexes(path, streams, sub_langs)
+    return video_lines(streams) + audio_lines(streams, names) + sub_lines(streams, sub_langs, names, forced_sized)
 
 
 def scan_class(codec):

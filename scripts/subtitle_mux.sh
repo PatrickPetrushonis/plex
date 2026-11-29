@@ -205,6 +205,61 @@ discover_sidecar_subs() {
     done
 }
 
+# Reviews the "LANG3 TYPE PATH" lines of discover_sidecar_subs (read from stdin) by
+# content before anything is muxed, with subtitle_profile.sh, and prints the lines
+# to mux in the same format. For each language: a CC file identical to the standard
+# file is dropped, and a forced file identical to the standard or CC file is dropped
+# (muxing two copies of one track adds nothing); a standard file with fewer cues than
+# FORCED_MAX_PERCENT of the CC file's is forced-sized, so it is muxed as forced when no
+# forced file exists and dropped when one does. A dropped file stays in the source
+# directory and report_unclaimed_sidecars lists it. Each decision is printed to
+# stderr. Needs subtitle_profile.sh sourced by the caller.
+review_sidecar_subs() {
+    local line lang type path key t
+    local -a langs=()
+    local -A kept=() hashes=() cues=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        read -r lang type path <<< "$line"
+        if [[ -z "${kept[$lang|target]:-}${kept[$lang|cc]:-}${kept[$lang|forced]:-}" ]]; then
+            langs+=("$lang")
+        fi
+        kept["$lang|$type"]="$path"
+        subtitle_profile "$path"
+        hashes["$lang|$type"]="$SUB_HASH"
+        cues["$lang|$type"]="$SUB_CUES"
+    done
+    for lang in ${langs[@]+"${langs[@]}"}; do
+        if [[ -n "${kept[$lang|target]:-}" && -n "${kept[$lang|cc]:-}" \
+              && -n "${hashes[$lang|target]}" && "${hashes[$lang|target]}" == "${hashes[$lang|cc]}" ]]; then
+            echo " Subtitle: ${kept[$lang|cc]##*/} is identical to ${kept[$lang|target]##*/}; not muxed" >&2
+            unset 'kept[$lang|cc]'
+        fi
+        if [[ -n "${kept[$lang|forced]:-}" ]]; then
+            for t in target cc; do
+                if [[ -n "${kept[$lang|$t]:-}" && -n "${hashes[$lang|forced]}" && "${hashes[$lang|forced]}" == "${hashes[$lang|$t]}" ]]; then
+                    echo " Subtitle: ${kept[$lang|forced]##*/} is identical to ${kept[$lang|$t]##*/}; not muxed" >&2
+                    unset 'kept[$lang|forced]'
+                    break
+                fi
+            done
+        fi
+        if [[ -n "${kept[$lang|target]:-}" && -n "${kept[$lang|cc]:-}" ]] \
+           && subtitle_is_forced_size "${cues[$lang|target]}" "${cues[$lang|cc]}"; then
+            if [[ -z "${kept[$lang|forced]:-}" ]]; then
+                echo " Subtitle: ${kept[$lang|target]##*/} has ${cues[$lang|target]} cues against ${cues[$lang|cc]} in ${kept[$lang|cc]##*/}; muxed as forced" >&2
+                kept["$lang|forced"]="${kept[$lang|target]}"
+            else
+                echo " Subtitle: ${kept[$lang|target]##*/} has ${cues[$lang|target]} cues against ${cues[$lang|cc]} in ${kept[$lang|cc]##*/} and a forced file exists; not muxed" >&2
+            fi
+            unset 'kept[$lang|target]'
+        fi
+        for t in target cc forced; do
+            [[ -z "${kept[$lang|$t]:-}" ]] || echo "${lang} ${t} ${kept[$lang|$t]}"
+        done
+    done
+}
+
 SUBTITLE_SIDECAR_EXTS="srt sub idx ass ssa vtt sup smi"
 
 # Prints the path of every subtitle-extension file named "<video basename>.*"
