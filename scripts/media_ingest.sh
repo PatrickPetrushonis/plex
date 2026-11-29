@@ -18,6 +18,11 @@
 #      that can be renamed is renamed. A failure (exit 1) stops the run before
 #      the move. Exit 2 (a file skipped or left unmatched) stops the run with
 #      exit 2 before the move, after the renames.
+#      After a clean rename, each entry that holds a video loses the files the
+#      encoder never reads: a file that is neither a video nor a subtitle, and
+#      a subtitle in a folder with no video. Folders it empties are removed.
+#      A dry run lists the non-subtitle files and does not judge subtitles, which
+#      the rename has not moved yet.
 #   4. Classify: media_classify.py names a category folder for each top-level
 #      entry that holds a video file (the categories are listed in
 #      media_categories.sh). An entry it cannot place stays and is listed for
@@ -433,6 +438,58 @@ entry_has_video() {
     [[ -n "$found" ]]
 }
 
+# Subtitle extensions the encoder can pair with a video (subtitle_mux.sh,
+# SUBTITLE_SIDECAR_EXTS).
+SIDECAR_SUB_EXTS="srt|vtt|ass|ssa|idx|sub|sup|smi"
+PURGED=0
+
+# Deletes the files under each video-holding entry of SOURCE_DIR that the encoder
+# never reads, then removes the folders that leaves empty. A file is unused when
+# its extension is in neither VIDEO_EXTS nor SIDECAR_SUB_EXTS, or when it is a
+# subtitle in a folder that holds no video: the encoder reads a subtitle only
+# beside its video, by the video's name. Entries without a video are left alone.
+# In a dry run nothing is deleted and subtitles are not judged, because the
+# rename has not yet moved them. Counts PURGED (in a dry run, the files that
+# would be deleted) and FAILED.
+purge_unused_files() {
+    local entry file base ext dir unused
+    while IFS= read -r -d '' entry; do
+        entry_has_video "$entry" || continue
+        while IFS= read -r -d '' file; do
+            base="${file##*/}"
+            ext=""
+            [[ "$base" == *.* ]] && ext="${base##*.}"
+            ext="${ext,,}"
+            unused=0
+            if [[ "$ext" =~ ^(${VIDEO_EXTS})$ ]]; then
+                :
+            elif [[ "$ext" =~ ^(${SIDECAR_SUB_EXTS})$ ]]; then
+                dir="${file%/*}"
+                if (( ! DRY_RUN )) && [[ -z "$(find "$dir" -maxdepth 1 -type f -regextype posix-extended -iregex ".*\.(${VIDEO_EXTS})$" -print -quit)" ]]; then
+                    unused=1
+                fi
+            else
+                unused=1
+            fi
+            (( unused )) || continue
+            if (( DRY_RUN )); then
+                echo "  [DRY RUN] Would delete unused file: $file"
+                PURGED=$(( PURGED + 1 ))
+            elif rm -- "$file"; then
+                echo "Deleted unused file: $file"
+                log "DELETED (unused file): $file"
+                PURGED=$(( PURGED + 1 ))
+            else
+                echo "FAILED to delete unused file: $file" >&2
+                log "FAILED (delete unused file): $file"
+                FAILED=$(( FAILED + 1 ))
+            fi
+        done < <(find "$entry" -type f -print0)
+        (( DRY_RUN )) || find "$entry" -mindepth 1 -type d -empty -printf 'Removed empty folder: %p\n' -delete
+    done < <(list_entries)
+    (( ! DRY_RUN )) || echo "  [DRY RUN] Subtitles left behind by the rename are not previewed."
+}
+
 # Asks media_classify.py for the category of one entry. Sets CLASS_CATEGORY and
 # CLASS_REASON. The classifier prints "<first field><TAB><reason>" and exits 0
 # for a chosen category, 2 when it needs a person (HOLD), 3 when a lookup could
@@ -645,6 +702,7 @@ if (( PREVIEW_RC != 0 )); then
     fi
 fi
 if (( DRY_RUN )); then
+    purge_unused_files
     echo "[DRY RUN] The preview is clean. A real run renames, then sorts every entry of $SOURCE_DIR that holds a video into a category folder under $HOLD_DIR. Categories are chosen from the renamed names, so they are not previewed."
     exit 0
 fi
@@ -682,6 +740,12 @@ if (( RENAME_RC == 2 )); then
         "$RENAME_FILE"
 fi
 
+# Files the encoder never reads would keep an entry from being moved to the backup
+# after the encode, so a clean rename is followed by their deletion.
+if (( RENAME_RC == 0 )); then
+    purge_unused_files
+fi
+
 # 4. CLASSIFY AND MOVE
 echo "=== Classify and move to $HOLD_DIR ==="
 mapfile -d '' ENTRIES < <(list_entries)
@@ -696,6 +760,7 @@ echo ""
 echo "------------------------------------------"
 echo " Ingest complete"
 echo "  Moved:      $PROMOTED"
+echo "  Purged:     $PURGED  (files the encoder never reads, deleted from entries holding a video)"
 echo "  Held:       $HELD  (no video file inside; left in $SOURCE_DIR)"
 echo "  Unplaced:   $UNCLASSIFIED  (no category chosen; left in $SOURCE_DIR, see the review file)"
 echo "  Deferred:   $DEFERRED_LOOKUP  (a lookup could not complete; the next run retries)"
@@ -704,7 +769,7 @@ echo "  Collisions: $COLLIDED  (a file already exists in its category folder, or
 echo "  Failed:     $FAILED"
 echo "  Runtime:    $(format_runtime "$SECONDS")"
 echo "------------------------------------------"
-log "Ingest complete: Moved=$PROMOTED Held=$HELD Unplaced=$UNCLASSIFIED Deferred=$DEFERRED_LOOKUP Collisions=$COLLIDED Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
+log "Ingest complete: Moved=$PROMOTED Held=$HELD Unplaced=$UNCLASSIFIED Deferred=$DEFERRED_LOOKUP Collisions=$COLLIDED Purged=$PURGED Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
 echo "Log saved to: $LOG_FILE"
 FINAL_RC=0
 if (( FAILED > 0 )); then
