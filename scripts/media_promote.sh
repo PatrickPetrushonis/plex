@@ -114,7 +114,7 @@ ARCHIVE_DIR="${1%/}"
 LIBRARY_DIR="${2%/}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ -z "$OPERATIONAL_DIR" ]] && OPERATIONAL_DIR="$SCRIPT_DIR"
-# Spinner, countdown and runtime helpers (media_progress.sh, alongside this script).
+# Spinner and runtime helpers (media_progress.sh, alongside this script).
 [[ -r "${SCRIPT_DIR}/media_progress.sh" ]] || {
     echo "ERROR: media_progress.sh not found next to this script (${SCRIPT_DIR})" >&2
     exit 1

@@ -4,7 +4,7 @@
 # Usage: ./media.sh <encode|rename|ingest|release|archive|promote> [-n] [release options and items]
 #   encode   Runs media_encode.sh on $INPUT_DIR.
 #   rename   Runs media_rename.sh on $DOWNLOADS_INPUT_DIR, renaming the files into Plex naming.
-#   ingest   Runs media_ingest.sh: waits for $DOWNLOADS_INPUT_DIR to settle, previews the rename,
+#   ingest   Runs media_ingest.sh: previews the rename of $DOWNLOADS_INPUT_DIR,
 #            renames for real only when the preview is clean, then sorts each renamed
 #            entry into a category folder under $UNENCODED_DIR. Exits 2 and writes a review
 #            file when the preview or the sort needs a decision.
@@ -92,7 +92,7 @@ case "$COMMAND" in
     ingest)
         # Same -O as rename: media_ingest.sh keeps its lock, log and review file under
         # $DOWNLOADS_BASE, beside media_rename.sh's, never inside the directory it processes.
-        ./media_ingest.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -w "$INGEST_SETTLE_SECONDS" -O "$DOWNLOADS_BASE" \
+        ./media_ingest.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -O "$DOWNLOADS_BASE" \
             "$DOWNLOADS_INPUT_DIR" "$UNENCODED_DIR"
         ;;
     release)

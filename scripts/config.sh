@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 # config.sh: Paths and settings for media.sh. Source, don't run directly.
-# VIDEOS_BASE, DOWNLOADS_BASE, NAS_MOUNT, CRF, PRESET, TUNE, MAX_COPY_KBPS,
-# INGEST_SETTLE_SECONDS and ARCHIVE_SETTLE_SECONDS take overrides at call time, e.g.:
+# VIDEOS_BASE, DOWNLOADS_BASE, NAS_MOUNT, CRF, PRESET, TUNE, MAX_COPY_KBPS and
+# ARCHIVE_SETTLE_SECONDS take overrides at call time, e.g.:
 #   VIDEOS_BASE=/mnt/scratch/Videos ./media.sh encode
 #   DOWNLOADS_BASE=/mnt/scratch/Downloads ./media.sh rename
 #   NAS_MOUNT=/mnt/other/plexmedia ./media.sh archive -n
 #   CRF=18 PRESET=slow ./media.sh encode
 #   TUNE=animation MAX_COPY_KBPS=0 ./media.sh encode
-#   INGEST_SETTLE_SECONDS=0 ./media.sh ingest -n
 # The directories below derive from the three base variables; a direct override is ignored.
 #
 # shellcheck disable=SC2034
 # File-wide: INPUT_DIR, UNENCODED_DIR, DOWNLOADS_INPUT_DIR, NAS_ARCHIVE_DIR,
-# NAS_LIBRARY_DIR, INGEST_SETTLE_SECONDS, ARCHIVE_SETTLE_SECONDS and ENCODER_ARGS are
+# NAS_LIBRARY_DIR, ARCHIVE_SETTLE_SECONDS and ENCODER_ARGS are
 # written here and read by media.sh; shellcheck cannot see across that boundary standalone.
 
 : "${VIDEOS_BASE:=$HOME/Videos}"
@@ -46,10 +45,6 @@ TUNE="${TUNE:-}"
 # An h264 source whose overall bitrate (kb/s, audio included) is above this is
 # re-encoded instead of copied, so Blu-ray remuxes shrink; 0 always copies.
 MAX_COPY_KBPS="${MAX_COPY_KBPS:-8000}"
-
-# Seconds the completed-downloads directory must stay unchanged before ingest
-# touches it; 0 skips the check.
-INGEST_SETTLE_SECONDS="${INGEST_SETTLE_SECONDS:-60}"
 
 # Seconds a file in $ARCHIVE_DIR must have gone unmodified before archive moves it,
 # so a copy media_encode.sh -M is still writing is not picked up; 0 skips the check.

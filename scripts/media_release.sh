@@ -123,7 +123,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 }
 # shellcheck source=./media_categories.sh
 source "${SCRIPT_DIR}/media_categories.sh"
-# Spinner, countdown and runtime helpers (media_progress.sh, alongside this script).
+# Spinner and runtime helpers (media_progress.sh, alongside this script).
 [[ -r "${SCRIPT_DIR}/media_progress.sh" ]] || {
     echo "ERROR: media_progress.sh not found next to this script (${SCRIPT_DIR})" >&2
     exit 1

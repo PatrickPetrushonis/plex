@@ -6,10 +6,8 @@
 # Usage:  ./media_ingest.sh [OPTIONS] <source_dir> <holding_dir>
 #
 # Steps, in order, against <source_dir> (the completed-downloads directory):
-#   1. Settle check: the files under <source_dir> must be unchanged across the
-#      settle window (-w). A directory that is still changing ends the run with
-#      exit 0; the next run tries again. On a terminal a key press ends the wait
-#      early and skips the check for that run.
+#   1. Snapshot: the size and modification time of every file under <source_dir>
+#      are recorded. The record is compared again after the rename (step 3).
 #   2. Preview: media_rename.sh -n -x on the whole directory. A failure (exit 1)
 #      stops the run before anything changes. A skipped, unmatched or
 #      to-be-deleted file (exit 2) does not stop it: the rename still runs.
@@ -37,10 +35,9 @@
 #      stays and is reported.
 #
 # Options:
-#   -n              Dry run: runs the settle check and the preview, then prints
+#   -n              Dry run: runs the preview, then prints
 #                   what a real run does; renames and moves nothing, takes no
 #                   lock and writes no log (default: off)
-#   -w SECONDS      Settle window in seconds; 0 skips the check (default: 60)
 #   -C FILE         Category overrides for the classifier: "Title (YYYY)", a
 #                   tab, a category, one per line. A missing file means no
 #                   overrides (default: ../data/ingest_categories.tsv)
@@ -62,8 +59,8 @@
 #                       after a run that exits 0
 #
 # Exit codes:
-#   0  Nothing to do, directory not settled yet, every entry moved, or entries
-#      deferred to the next run because a lookup could not complete
+#   0  Nothing to do, files changed during the rename, every entry moved, or
+#      entries deferred to the next run because a lookup could not complete
 #   1  media_rename.sh failed, a move failed, or bad usage
 #   2  Something needs a person (see Ingest_review.txt)
 #
@@ -80,7 +77,7 @@
 #     lock file is named ingest_<hash>.lock, apart from media_rename.sh's
 #     <hash>.lock for the same directory, so the two never block each other
 #   • A run that finds both directories exactly as the last non-zero run left
-#     them repeats that exit code at once, with no settle wait, rename or log
+#     them repeats that exit code at once, with no rename or log
 #     line. Renaming a file, or adding or removing a name in either directory,
 #     starts the run over
 #   • The category is chosen from the renamed names, so a dry run does not show
@@ -93,10 +90,10 @@
 #     <source_dir>, with its folder, and is listed in the review file. The entry then counts
 #     as a collision, not as moved, and the next run merges what is left once the
 #     collision is resolved
-#   • On a terminal, the settle wait shows a countdown (any key skips it), and the preview, rename and each
-#     classification show a spinner with the elapsed time. A run without a terminal
-#     (a callback, cron) prints none of it
-#   • Known limitation: an entry that arrives between the settle check and the
+#   • On a terminal, the preview, rename and each classification show a spinner
+#     with the elapsed time. A run without a terminal (a callback, cron) prints
+#     none of it
+#   • Known limitation: an entry that arrives between the snapshot and the
 #     preview is renamed with the rest. The change is detected after the rename
 #     and the move waits for the next run, but the rename has already happened
 
@@ -134,7 +131,6 @@ fi
 
 # Defaults
 DRY_RUN=0
-SETTLE_SECONDS=60
 OPERATIONAL_DIR=""
 OVERRIDES_FILE=""
 FOLDERS_FILE=""
@@ -146,9 +142,8 @@ usage() {
 }
 
 # Arg parsing
-while getopts ":w:C:L:O:nh" opt; do
+while getopts ":C:L:O:nh" opt; do
     case $opt in
-        w) SETTLE_SECONDS="$OPTARG" ;;
         C) OVERRIDES_FILE="$OPTARG" ;;
         L) FOLDERS_FILE="$OPTARG" ;;
         O) OPERATIONAL_DIR="$OPTARG" ;;
@@ -163,10 +158,6 @@ shift $(( OPTIND - 1 ))
 [[ $# -eq 2 ]] || {
     echo "Usage: $0 [OPTIONS] <source_dir> <holding_dir>" >&2
     echo "  Run $0 -h for full help." >&2
-    exit 1
-}
-[[ "$SETTLE_SECONDS" =~ ^[0-9]+$ ]] || {
-    echo "ERROR: -w takes a whole number of seconds, got '$SETTLE_SECONDS'." >&2
     exit 1
 }
 SOURCE_DIR="${1%/}"
@@ -208,7 +199,7 @@ CLASSIFY_PY="${SCRIPT_DIR}/media_classify.py"
 }
 # shellcheck source=./media_categories.sh
 source "${SCRIPT_DIR}/media_categories.sh"
-# Spinner, countdown and runtime helpers (media_progress.sh, alongside this script).
+# Spinner and runtime helpers (media_progress.sh, alongside this script).
 [[ -r "${SCRIPT_DIR}/media_progress.sh" ]] || {
     echo "ERROR: media_progress.sh not found next to this script (${SCRIPT_DIR})" >&2
     exit 1
@@ -659,23 +650,8 @@ fi
 echo "Starting ingest: $SOURCE_DIR -> $HOLD_DIR"
 echo "----------------------------------------------------------------"
 
-# 1. SETTLE CHECK
-SIG_SETTLED="$(tree_signature "$SOURCE_DIR")"
-if (( SETTLE_SECONDS > 0 )); then
-    echo "Waiting ${SETTLE_SECONDS}s to confirm $SOURCE_DIR has stopped changing (any key skips the wait on a terminal)..."
-    progress_countdown "$SETTLE_SECONDS" "Waiting for $SOURCE_DIR to stop changing"
-    SIG_AFTER_WAIT="$(tree_signature "$SOURCE_DIR")"
-    if (( PROGRESS_SKIPPED )); then
-        echo "Settle wait skipped by a key press; the settle check was not applied."
-        (( DRY_RUN )) || log "SETTLE SKIPPED by a key press: $SOURCE_DIR"
-    elif [[ "$SIG_AFTER_WAIT" != "$SIG_SETTLED" ]]; then
-        echo "NOT SETTLED: files under $SOURCE_DIR changed during the ${SETTLE_SECONDS}s window; nothing done, the next run retries."
-        log "NOT SETTLED: $SOURCE_DIR changed during the ${SETTLE_SECONDS}s window"
-        exit 0
-    fi
-else
-    echo "Settle check skipped (-w 0)."
-fi
+# 1. SNAPSHOT
+SIG_START="$(tree_signature "$SOURCE_DIR")"
 
 # 2. PREVIEW
 echo "=== Preview: media_rename.sh -n -x ==="
@@ -724,7 +700,7 @@ fi
 
 # The rename moves files without changing their size or modification time, so a
 # different signature means something arrived or changed while it ran.
-if [[ "$(tree_signature "$SOURCE_DIR")" != "$SIG_SETTLED" ]]; then
+if [[ "$(tree_signature "$SOURCE_DIR")" != "$SIG_START" ]]; then
     echo "DEFERRED: files under $SOURCE_DIR changed during the rename; nothing was moved, the next run retries."
     log "DEFERRED: $SOURCE_DIR changed during the rename"
     exit 0

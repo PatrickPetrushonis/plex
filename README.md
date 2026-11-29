@@ -14,14 +14,14 @@ plex/
 │   └── cache/                      Lookup caches: the label stage's and media_classify_cache.json (created on first run)
 ├── logs/                           Label pipeline logs (created on first run; not committed)
 └── scripts/
-    ├── config.sh                   Paths, encoder settings and the ingest settle window, sourced by media.sh
+    ├── config.sh                   Paths and encoder settings, sourced by media.sh
     ├── media.sh                    Run a stage: `media.sh encode|rename|ingest|release|archive|promote [-n]`; -n previews it (nothing is written, renamed or moved); prints [DRY RUN] or [LIVE] first
-    ├── media_ingest.sh             Unattended stage from the completed-downloads directory to the holding directory: settle check, rename preview, real rename only when the preview is clean, then move (called by media.sh; can also be run standalone)
+    ├── media_ingest.sh             Unattended stage from the completed-downloads directory to the holding directory: rename preview, real rename only when the preview is clean, then move (called by media.sh; can also be run standalone)
     ├── media_categories.sh         Shared: the eight category folders the holding and input directories are sorted into (read by media_ingest.sh and media_release.sh)
     ├── media_classify.py           Chooses a category folder for one ingested entry: series or movie, animation or live action, short, series movie (called by media_ingest.sh)
     ├── media_release.sh            Moves held entries from the holding directory to the encoder's input directory (called by media.sh; can also be run standalone)
     ├── media_archive.sh            Moves encoded files from the local archive directory to the NAS archive directory, category by category, with copy verification (called by media.sh; can also be run standalone)
-    ├── media_progress.sh           Shared: the spinner, elapsed time, countdown and runtime helpers (sourced by the media scripts and `plex_labels.sh`)
+    ├── media_progress.sh           Shared: the spinner, elapsed time and runtime helpers (sourced by the media scripts and `plex_labels.sh`)
     ├── media_promote.sh            Moves finished files from the NAS archive directory into the library category folders beside it, by rename inside the share (called by media.sh; can also be run standalone)
     ├── media_encode.sh             Core batch encoder: copy/transcode decisions, HDR-to-SDR conversion, output verification (called by media.sh; can also be run standalone)
     ├── media_encode_args.sh        Shared: media_encode.sh's ffmpeg argument builders for video, audio and embedded subtitle tracks
@@ -109,13 +109,13 @@ No script moves `$BACKUP_DIR` to cold storage.
 
 ```bash
 cd scripts
-./media.sh ingest -n    # preview — settle check and rename preview, nothing changes
+./media.sh ingest -n    # preview — rename preview, nothing changes
 ./media.sh ingest       # run it for real
 ```
 
 `media.sh ingest` works on `$DOWNLOADS_INPUT_DIR` and moves the result to `$UNENCODED_DIR`. In order:
 
-1. **Settle check.** The files must be unchanged across `$INGEST_SETTLE_SECONDS`; otherwise the run ends and the next one retries.
+1. **Snapshot.** The size and modification time of every file are recorded; a difference after the rename defers the move to the next run.
 2. **Preview.** `media_rename.sh -n -x` on the whole directory. A failure (exit 1) stops the run before anything changes. A skipped, unmatched or to-be-deleted file (exit 2) does not: the rename still runs, then the run stops with exit 2 before the move.
 3. **Rename.** `media_rename.sh -x` with no input attached, so a subtitle-deletion prompt is answered "no" instead of blocking the run. After a clean rename, the files the encoder never reads are deleted from each entry that holds a video.
 4. **Classify.** `media_classify.py` picks a category folder for each top-level entry that holds a video (see [Categories](#categories)). An entry it cannot place stays and is listed for review; an entry whose lookup cannot complete stays and the next run retries it.
@@ -224,7 +224,6 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `PRESET` | `slow` | `media_encode.sh` `-p` (via `ENCODER_ARGS`) |
 | `TUNE` | empty | `media_encode.sh` `-T` (via `ENCODER_ARGS`, only when set) |
 | `MAX_COPY_KBPS` | `8000` | `media_encode.sh` `-K` (via `ENCODER_ARGS`) |
-| `INGEST_SETTLE_SECONDS` | `60` | `media_ingest.sh` `-w` |
 | `DOWNLOADS_BASE` | `$HOME/Downloads` | `media_rename.sh` and `media_ingest.sh` `-O` (lock/log location only, not the target) |
 | `DOWNLOADS_INPUT_DIR` | `$DOWNLOADS_BASE/Complete` | `media_rename.sh` and `media_ingest.sh` positional arg (the actual target) |
 | `NAS_MOUNT` | `/mnt/nas/plexmedia` | `media_archive.sh` `-m` (the share's mount point) |
@@ -232,7 +231,7 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `NAS_LIBRARY_DIR` | `$NAS_MOUNT` | `media_promote.sh` positional arg (the destination) |
 | `ARCHIVE_SETTLE_SECONDS` | `60` | `media_archive.sh` `-w` |
 
-No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh archive` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS`, `INGEST_SETTLE_SECONDS` and `ARCHIVE_SETTLE_SECONDS` take overrides at call time; `INGEST_SETTLE_SECONDS=0 ./media.sh ingest -n` skips the settle wait.
+No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh archive` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS` and `ARCHIVE_SETTLE_SECONDS` take overrides at call time.
 
 `config.sh` does not set the maximum output height. The encoder's `-H` flag does (default 1080), so `media.sh` always uses 1080; call `media_encode.sh` directly to change it.
 
@@ -258,11 +257,11 @@ The label scripts keep their lock files in `scripts/` instead, and remove them w
 
 ## Progress display
 
-`media_progress.sh` gives the media scripts a spinner with the elapsed time (`|  00:42 elapsed  <label>`), a countdown and a `Runtime:` line in each summary. It draws only when stderr is a terminal, and onto the terminal itself, so a callback, a cron job or a run redirected to a file prints none of it and the logs hold no control characters. A spinner appears once a step has run for a second, so quick steps show nothing. The shell scripts read `media_progress.sh` from their own directory and exit 1 when it is missing.
+`media_progress.sh` gives the media scripts a spinner with the elapsed time (`|  00:42 elapsed  <label>`) and a `Runtime:` line in each summary. It draws only when stderr is a terminal, and onto the terminal itself, so a callback, a cron job or a run redirected to a file prints none of it and the logs hold no control characters. A spinner appears once a step has run for a second, so quick steps show nothing. The shell scripts read `media_progress.sh` from their own directory and exit 1 when it is missing.
 
 | Script | Shown |
 |---|---|
-| `media_ingest.sh` | A countdown during the settle wait (any key skips it); a spinner for the rename preview, the rename and each entry's classification (`[n/N]`) |
+| `media_ingest.sh` | A spinner for the rename preview, the rename and each entry's classification (`[n/N]`) |
 | `media_archive.sh` | A spinner while listing a category, copying and comparing each file (`[n/N]`) and removing emptied folders; the copy time ends each `MOVED:` line |
 | `media_promote.sh` | A spinner while listing a category and removing emptied folders |
 | `media_release.sh` | A spinner for a move that takes more than a second |
@@ -383,9 +382,9 @@ Skipped and logged rather than guessed: an unrecognized subtitle language or mod
 
 ## `media_ingest.sh`
 
-Moves finished downloads from the completed-downloads directory into Plex naming and then to the holding directory, and stops for a person only when something needs a decision. It takes `<source_dir> <holding_dir>`; `media.sh ingest` passes `$DOWNLOADS_INPUT_DIR` and `$UNENCODED_DIR`. Options: `-n` (dry run), `-w SECONDS` (settle window, default 60, `0` skips the check) and `-O DIR` (operational directory).
+Moves finished downloads from the completed-downloads directory into Plex naming and then to the holding directory, and stops for a person only when something needs a decision. It takes `<source_dir> <holding_dir>`; `media.sh ingest` passes `$DOWNLOADS_INPUT_DIR` and `$UNENCODED_DIR`. Options: `-n` (dry run) and `-O DIR` (operational directory).
 
-- **Settle check.** `tree_signature` hashes the size and modification time of every file under the source. It is taken, the script waits the settle window, and it is taken again; a difference ends the run with exit 0 and the next run retries. On a terminal any key press ends the wait early and skips the check for that run; a run without a terminal (a callback, cron) cannot be skipped, and `-w 0` removes the wait. The hash ignores names, so it is also compared after the rename: a different value means something arrived or changed during the rename, and the move waits for the next run.
+- **Snapshot.** `tree_signature` hashes the size and modification time of every file under the source at the start of the run. The hash ignores names, so it is compared again after the rename: a different value means something arrived or changed during the rename, and the move waits for the next run.
 - **Preview.** `media_rename.sh -n -x` runs on the whole directory. Exit 2 (a skipped, unmatched or to-be-deleted file) or 1 stops the run before any change; the preview output is saved as the review file.
 - **Rename.** `media_rename.sh -x` runs with no input attached. A subtitle-deletion prompt reads nothing, which `media_rename.sh` treats as "no", so the file stays and the run reports it. Any non-zero exit stops the run before the move.
 - **Purge.** After a clean rename (exit 0), `purge_unused_files` deletes the files the encoder never reads from each top-level entry that holds a video: a file whose extension is in neither `video_exts.sh` nor the subtitle extensions `subtitle_mux.sh` pairs with a video (`srt`, `vtt`, `ass`, `ssa`, `idx`, `sub`, `sup`, `smi`), and a subtitle in a folder that holds no video, since the encoder reads a subtitle only beside its video, by the video's name. Folders the deletions empty are removed. An entry with no video is not touched. A dry run lists the files of the first kind and does not judge subtitles, which the rename has not moved yet. The summary counts the deletions as `Purged`.
@@ -394,7 +393,7 @@ Moves finished downloads from the completed-downloads directory into Plex naming
 
 A real run writes three files under `OPDIR/Logs`: `Ingest.log` (one line per move, hold, collision and failure), `Ingest_review.txt` (what needs a person, rewritten only when its content changes and removed when nothing needs review) and `Ingest_state` (the exit code and a hash of the source and holding directories after a non-zero run). A run that finds both directories exactly as the last non-zero run left them repeats that exit code at once, with no wait, rename or log line; renaming a file, or adding or removing a name in either directory, starts the run over.
 
-Exit codes: `0` nothing to do, not settled yet, every entry moved, or entries deferred to the next run because a lookup could not complete; `1` a failed rename, move or classifier run, or bad usage; `2` something needs a person. It refuses to run as root and needs bash 4.4+ (`mapfile -d`), GNU `find`, `flock`, `sha256sum` and `realpath`, and `media_progress.sh` beside it.
+Exit codes: `0` nothing to do, files changed during the rename, every entry moved, or entries deferred to the next run because a lookup could not complete; `1` a failed rename, move or classifier run, or bad usage; `2` something needs a person. It refuses to run as root and needs bash 4.4+ (`mapfile -d`), GNU `find`, `flock`, `sha256sum` and `realpath`, and `media_progress.sh` beside it.
 
 ### Categories
 
@@ -413,7 +412,7 @@ Entries stay in the holding directory until `media_release.sh` runs, so a wrong 
 
 ### Known limitations
 
-- An entry that arrives between the settle check and the preview is renamed with the rest. The change is detected after the rename and the move is deferred, but the rename has already happened.
+- An entry that arrives between the snapshot and the preview is renamed with the rest. The change is detected after the rename and the move is deferred, but the rename has already happened.
 - When the source and holding directories are on different filesystems, `mv` copies and then deletes. An interrupted copy leaves a partial name at the target, which the next run reports as a collision instead of overwriting.
 
 ## `media_release.sh`
@@ -576,7 +575,7 @@ Logs go to `plex/logs/` (the `logs` directory beside `scripts/`): `plex_get_labe
 
 ### Flag conventions
 
-`-n` (or `--dry-run` on the Python tools and `plex_labels.sh`) is a dry run everywhere, and `-f` (or `--force`) is a force flag, except in `media_encode.sh`, where `-f` selects the output container and `-F` selects flat output; in `media_rename.sh` and `nas_setup_mount.sh` `-f` forces and `-F` (renamer) restricts the run to files. `media_encode.sh -o DIR` is the output directory and `media_rename.sh -O DIR` the operational directory; `media_ingest.sh` and `media_release.sh` take `-O DIR` with the same meaning. `media_rename.sh -x` is the attention exit. `media_ingest.sh -w` is the settle window. `media_release.sh -S` and `-D` name the holding and input directories and `-a` releases everything. `nas_setup_mount.sh -o` is extra mount options, as in `mount -o`. `media_archive.sh -m` and `media_promote.sh -m` are the NAS mount point they require, `-w` its settle window and `-s` size-only verification.
+`-n` (or `--dry-run` on the Python tools and `plex_labels.sh`) is a dry run everywhere, and `-f` (or `--force`) is a force flag, except in `media_encode.sh`, where `-f` selects the output container and `-F` selects flat output; in `media_rename.sh` and `nas_setup_mount.sh` `-f` forces and `-F` (renamer) restricts the run to files. `media_encode.sh -o DIR` is the output directory and `media_rename.sh -O DIR` the operational directory; `media_ingest.sh` and `media_release.sh` take `-O DIR` with the same meaning. `media_rename.sh -x` is the attention exit. `media_release.sh -S` and `-D` name the holding and input directories and `-a` releases everything. `nas_setup_mount.sh -o` is extra mount options, as in `mount -o`. `media_archive.sh -m` and `media_promote.sh -m` are the NAS mount point they require, `-w` its settle window and `-s` size-only verification.
 
 ### Known limitations
 
