@@ -25,6 +25,10 @@
 #                   by real runs only.
 #                   Default: this script's own directory
 #   -L DIR          Log directory, overriding OPDIR/Logs specifically
+#   -E NAME         Exclude: leave the top-level entry NAME of <target_dir>
+#                   (a folder or a file) untouched, as if it were not there.
+#                   May be repeated. media_ingest.sh uses it for the entries
+#                   its assessment holds back (default: none)
 #   -x              Attention exit: exit 2 when nothing failed but at least one
 #                   file was skipped, left unmatched or (dry run) would be
 #                   deleted, so a caller can tell a clean run from one that
@@ -307,6 +311,7 @@ RENAME_DIRS=1
 LOG_DIR=""
 OPERATIONAL_DIR=""
 ATTENTION_EXIT=0
+declare -A EXCLUDED=()   # top-level entry names of <target_dir> that -E leaves untouched
 
 # Usage
 usage() {
@@ -315,10 +320,11 @@ usage() {
 }
 
 # Arg parsing
-while getopts ":L:O:nfFxh" opt; do
+while getopts ":L:O:E:nfFxh" opt; do
     case $opt in
         L) LOG_DIR="$OPTARG" ;;
         O) OPERATIONAL_DIR="$OPTARG" ;;
+        E) [[ -n "$OPTARG" ]] && EXCLUDED["$OPTARG"]=1 ;;
         n) DRY_RUN=1 ;;
         f) FORCE=1 ;;
         F) RENAME_DIRS=0 ;;
@@ -1058,8 +1064,20 @@ echo "----------------------------------------------------------------"
 log "Rename pass started: $TARGET_DIR"
 
 # Prints every video and subtitle file under the target directory,
-# NUL-delimited and sorted (see list_ext_files).
-list_media_files() { list_ext_files "$ALL_EXTS" "$TARGET_DIR"; }
+# NUL-delimited and sorted (see list_ext_files), except those under a top-level
+# entry named with -E.
+list_media_files() {
+    local f rel top
+    if (( ${#EXCLUDED[@]} == 0 )); then
+        list_ext_files "$ALL_EXTS" "$TARGET_DIR"
+        return 0
+    fi
+    while IFS= read -r -d '' f; do
+        rel="${f#"$TARGET_DIR"/}"
+        top="${rel%%/*}"
+        [[ -n "${EXCLUDED[$top]+set}" ]] || printf '%s\0' "$f"
+    done < <(list_ext_files "$ALL_EXTS" "$TARGET_DIR")
+}
 build_episode_stems < <(list_media_files)
 
 declare -A SHOW_FALLBACK_NAME=()   # show folder -> "Series (YYYY)" to rename it to when its own name has no year but an episode's file name did

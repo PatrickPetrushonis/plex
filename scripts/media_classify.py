@@ -36,10 +36,21 @@ Rules, first match wins:
      one. A series is matched by its Plex TMDB ID when -L lists the folder, else by a title
      and first-air-year search that must find exactly one show; a movie by a title search in
      its year (then a year either side) that must find exactly one movie.
-  4. A movie shorter than SHORT_SECONDS by ffprobe (its longest video file) is a short.
+  4. A movie whose file duration disagrees with TMDB's runtime is held (see "Runtime
+     check" below), whatever else matches. Then a movie shorter than SHORT_SECONDS by
+     ffprobe (its longest video file) is a short.
   5. A movie whose title begins, word for word, with the title of a show in -L, and is longer
      than it, is a series movie.
   6. Otherwise a movie.
+
+Runtime check: TMDB's search matches a title and year, nothing about the file, so a
+download that is not that film (an album, a course, an unrelated video) can match one.
+The movie's TMDB runtime (minutes, from the same details request as the genres) is
+compared with the longest video file and with the sum of the unit's files; the movie is
+held when neither is within RUNTIME_TOLERANCE_PERCENT of the runtime or within
+RUNTIME_TOLERANCE_MIN_MINUTES, whichever is larger, and when TMDB has no runtime. The
+two limits are not measured on this library; the hold message gives both numbers, and an
+override line places a title that is held wrongly. Series are not checked.
 
 Needs the TMDB_API_KEY environment variable (the key plex_labels.sh uses) and ffprobe. Finished
 TMDB lookups are cached in --cache (default data/cache/media_classify_cache.json); a search
@@ -80,6 +91,10 @@ TV_RATING_SIDE = {"TV-Y": True, "TV-Y7": True, "TV-Y7-FV": True, "TV-G": True, "
 # then digital, physical and TV.
 CERT_TYPE_ORDER = (3, 2, 1, 4, 5, 6)
 SHORT_SECONDS = 2700        # a movie of exactly 45 minutes is not a short
+# A file duration may differ from TMDB's runtime by the larger of these two before the
+# movie is held (cuts and extended editions differ from the listed runtime).
+RUNTIME_TOLERANCE_PERCENT = 20
+RUNTIME_TOLERANCE_MIN_MINUTES = 10
 MIN_SHOW_TITLE_LEN = 5      # shorter show titles never make a series movie
 EPISODE_TOKEN = re.compile(r"(?<![0-9A-Za-z])[Ss]\d{1,2}[Ee]\d{1,3}(?:\.\d{1,2})?(?![0-9A-Za-z])")
 EXTS_PATTERN = re.compile(r"[A-Za-z0-9]+(\|[A-Za-z0-9]+)*")
@@ -257,6 +272,19 @@ def verdict(facts, sides):
     return facts["animation"], "animation genre" if facts["animation"] else "no animation genre"
 
 
+def check_runtime(unit, tmdb_id, runtime, longest, total):
+    """Raises Hold when TMDB's runtime (minutes, None when it lists none) is missing or
+    differs from both the longest file and the sum of the unit's files (minutes) by more
+    than the tolerance."""
+    if not runtime:
+        raise Hold(f"TMDB movie {tmdb_id} lists no runtime to check {unit.name()} against")
+    allowed = max(RUNTIME_TOLERANCE_MIN_MINUTES, runtime * RUNTIME_TOLERANCE_PERCENT / 100)
+    if min(abs(longest - runtime), abs(total - runtime)) > allowed:
+        raise Hold(f"runtime mismatch for {unit.name()}: file {longest:.0f} min"
+                   f"{f' ({total:.0f} min in all)' if total - longest > 1 else ''}, "
+                   f"TMDB movie {tmdb_id} {runtime} min")
+
+
 class Classifier:
     """Chooses categories: holds the TMDB key, the lookup cache, the overrides and the
     library list for one run."""
@@ -332,10 +360,13 @@ class Classifier:
 
     def facts(self, kind, tmdb_id):
         """Returns {"animation", "hybrid", "rating"} for a TMDB movie ('movie') or show
-        ('tv'). Raises Hold when TMDB has no such entry; ApiError if a request fails."""
+        ('tv'); a movie's also holds "runtime" in minutes, None when TMDB lists none.
+        Raises Hold when TMDB has no such entry; ApiError if a request fails."""
         cache_key = f"{kind}:{tmdb_id}"
-        if cache_key in self.cache:
-            return self.cache[cache_key]
+        cached = self.cache.get(cache_key)
+        # A movie entry cached before the runtime was stored is looked up again.
+        if cached is not None and (kind != "movie" or "runtime" in cached):
+            return cached
         extra = "release_dates,keywords" if kind == "movie" else "content_ratings,keywords"
         body = labels.tmdb_get(f"/{kind}/{tmdb_id}", {"append_to_response": extra}, self.key)
         if "id" not in body:
@@ -349,6 +380,9 @@ class Classifier:
         facts = {"animation": any(g.get("id") == ANIMATION_GENRE_ID for g in body.get("genres") or []),
                  "hybrid": any(k in HYBRID_KEYWORDS for k in keyword_names(body.get("keywords"))),
                  "rating": rating}
+        if kind == "movie":
+            runtime = body.get("runtime")
+            facts["runtime"] = runtime if isinstance(runtime, int) and runtime > 0 else None
         self._remember(cache_key, facts)
         return facts
 
@@ -376,9 +410,12 @@ class Classifier:
         if forced:
             return forced, f"override for {unit.name()}"
         tmdb_id = self.find_movie(unit)
-        animated, why = verdict(self.facts("movie", tmdb_id), MOVIE_RATING_SIDE)
+        facts = self.facts("movie", tmdb_id)
+        animated, why = verdict(facts, MOVIE_RATING_SIDE)
         reason = f"TMDB movie {tmdb_id}: {why}"
-        minutes = max(video_seconds(f) for f in unit.files) / 60
+        durations = [video_seconds(f) / 60 for f in unit.files]
+        minutes = max(durations)
+        check_runtime(unit, tmdb_id, facts["runtime"], minutes, sum(durations))
         parent = self.series_movie_of(unit)
         if minutes * 60 < SHORT_SECONDS:
             kind, reason = "Shorts", f"{reason}, {minutes:.0f} min"

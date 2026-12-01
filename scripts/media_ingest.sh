@@ -6,6 +6,15 @@
 # Usage:  ./media_ingest.sh [OPTIONS] <source_dir> <holding_dir>
 #
 # Steps, in order, against <source_dir> (the completed-downloads directory):
+#   0. Assess: each top-level entry is checked before anything is renamed. An
+#      entry stays untouched and is listed for review when it holds a file the
+#      pipeline does not handle (anything that is not a video, a subtitle the
+#      encoder can pair with a video, or a disposable file: DISPOSABLE_EXTS and
+#      DISPOSABLE_NAMES below), a video file ffprobe finds no video stream in, or
+#      no video file at all.
+#      That covers music, books, applications, archives and unfinished or
+#      corrupt videos. An assessed-out entry is passed to media_rename.sh -E, so
+#      the rename never touches it, and is never purged, classified or moved.
 #   1. Snapshot: the size and modification time of every file under <source_dir>
 #      are recorded. The record is compared again after the rename (step 3).
 #   2. Preview: media_rename.sh -n -x on the whole directory. A failure (exit 1)
@@ -16,17 +25,19 @@
 #      that can be renamed is renamed. A failure (exit 1) stops the run before
 #      the move. Exit 2 (a file skipped or left unmatched) stops the run with
 #      exit 2 before the move, after the renames.
-#      After a clean rename, each entry that holds a video loses the files the
-#      encoder never reads: a file that is neither a video nor a subtitle, and
-#      a subtitle in a folder with no video. Folders it empties are removed.
-#      A dry run lists the non-subtitle files and does not judge subtitles, which
-#      the rename has not moved yet.
+#      The rename does not delete anything but unsupported-language subtitles.
 #   4. Classify: media_classify.py names a category folder for each top-level
 #      entry that holds a video file (the categories are listed in
 #      media_categories.sh). An entry it cannot place stays and is listed for
 #      review; an entry whose lookup could not complete stays and the next run
-#      retries it.
-#   5. Move: each classified entry moves to <holding_dir>/<Category>/, unless
+#      retries it. Classification also holds a movie whose TMDB runtime and
+#      file duration disagree.
+#   5. Tidy and move: an entry that was classified first loses its disposable
+#      files and the subtitles in folders with no video. They are moved to
+#      OPDIR/Trash/<date_time>/, never deleted, and a file of any other kind is
+#      never touched. Folders this empties are removed. A dry run lists the
+#      disposable files and does not judge subtitles, which the rename has not
+#      moved yet. Then each classified entry moves to <holding_dir>/<Category>/, unless
 #      the files changed during step 3. An entry with no video stays. A folder
 #      whose name already exists in its category folder is merged into it at file
 #      level: each file moves to the same relative path, a file whose name already
@@ -51,6 +62,7 @@
 #
 # Files written by a real run (under OPDIR/Logs):
 #   Ingest.log          One line per move, hold, collision and failure
+#   Trash/              The files tidied from classified entries, one folder per run
 #   Ingest_review.txt   What needs a person: the preview output, or the held and
 #                       colliding entries. Rewritten only when its content
 #                       changes; removed when nothing needs review
@@ -62,7 +74,8 @@
 #   0  Nothing to do, files changed during the rename, every entry moved, or
 #      entries deferred to the next run because a lookup could not complete
 #   1  media_rename.sh failed, a move failed, or bad usage
-#   2  Something needs a person (see Ingest_review.txt)
+#   2  Something needs a person (see Ingest_review.txt): an assessed-out entry
+#      counts, so a run with one exits 2 even after everything else moved
 #
 # Notes:
 #   • Refuses to run as root: the folders and logs it creates must belong to
@@ -243,6 +256,8 @@ WORK_DIR=""
 LOG_FILE="/dev/null"
 REVIEW_FILE=""
 STATE_FILE=""
+TRASH_DIR=""
+TRASH_STAMP=""
 if (( ! DRY_RUN )); then
     LOCK_DIR="${OPERATIONAL_DIR}/.locks"
     mkdir -p -- "$LOCK_DIR"
@@ -264,6 +279,8 @@ if (( ! DRY_RUN )); then
     LOG_DIR="${OPERATIONAL_DIR}/Logs"
     mkdir -p -- "$LOG_DIR" "$HOLD_DIR"
     LOG_FILE="${LOG_DIR}/Ingest.log"
+    TRASH_DIR="${OPERATIONAL_DIR}/Trash"
+    TRASH_STAMP="$(date '+%Y%m%d_%H%M%S')"
     REVIEW_FILE="${LOG_DIR}/Ingest_review.txt"
     STATE_FILE="${LOG_DIR}/Ingest_state"
 fi
@@ -279,6 +296,9 @@ DEFERRED_LOOKUP=0
 COLLIDED=0
 MERGED=0
 FAILED=0
+ASSESS_HELD_COUNT=0
+declare -A ASSESS_HELD=()
+declare -a EXCLUDE_ARGS=()
 REVIEW_TEXT=""
 CLASS_CATEGORY=""
 CLASS_REASON=""
@@ -287,6 +307,16 @@ ENTRY_TOTAL=0
 
 # Appends one line to REVIEW_TEXT, the text a person must read. Argument: line.
 add_review() { REVIEW_TEXT+="$1"$'\n'; }
+
+# Reports an entry left untouched because the assessment found something the
+# pipeline does not handle: prints, logs and counts it, and adds it to the review
+# text. Arguments: name, reason.
+report_assess_hold() {
+    echo "NEEDS A DECISION (assessed: $2; left untouched): $1"
+    log "ASSESSED OUT ($2): $1"
+    add_review "NEEDS A DECISION (assessed: $2; left untouched in $SOURCE_DIR): $1. Remove what does not belong, or move the entry out by hand; the next run assesses it again."
+    ASSESS_HELD_COUNT=$(( ASSESS_HELD_COUNT + 1 ))
+}
 
 # Reports an entry left in the source directory because it holds no video file:
 # prints, logs and counts it, and adds it to the review text. Argument: name.
@@ -432,53 +462,138 @@ entry_has_video() {
 # Subtitle extensions the encoder can pair with a video (subtitle_mux.sh,
 # SUBTITLE_SIDECAR_EXTS).
 SIDECAR_SUB_EXTS="srt|vtt|ass|ssa|idx|sub|sup|smi"
+# Files that are safe to remove from an entry that holds a video: release notes,
+# checksums, links and pictures the encoder never reads. A file on neither this
+# list nor the video and subtitle lists makes the whole entry assessed-out.
+DISPOSABLE_EXTS="nfo|txt|sfv|url|md5|sha1|diz|jpg|jpeg|png|gif|webp"
+# Exact file names (lower case), for a disposable file whose extension is not
+# safe to list on its own.
+DISPOSABLE_NAMES="rarbg_do_not_mirror.exe"
 PURGED=0
 
-# Deletes the files under each video-holding entry of SOURCE_DIR that the encoder
-# never reads, then removes the folders that leaves empty. A file is unused when
-# its extension is in neither VIDEO_EXTS nor SIDECAR_SUB_EXTS, or when it is a
-# subtitle in a folder that holds no video: the encoder reads a subtitle only
-# beside its video, by the video's name. Entries without a video are left alone.
-# In a dry run nothing is deleted and subtitles are not judged, because the
-# rename has not yet moved them. Counts PURGED (in a dry run, the files that
-# would be deleted) and FAILED.
-purge_unused_files() {
-    local entry file base ext dir unused
+# Returns 0 when the file name is on the disposable list (DISPOSABLE_EXTS,
+# DISPOSABLE_NAMES), compared in lower case. Argument: file base name.
+is_disposable() {
+    local lower="${1,,}" ext=""
+    [[ "$lower" == *.* ]] && ext="${lower##*.}"
+    [[ " ${DISPOSABLE_NAMES} " == *" ${lower} "* ]] && return 0
+    [[ -n "$ext" && "$ext" =~ ^(${DISPOSABLE_EXTS})$ ]]
+}
+
+# Checks one top-level entry before any rename. Returns 0 when it is fit for the
+# rest of the run, 1 with ASSESS_REASON set when it is not: it holds a file that
+# is neither a video, a subtitle sidecar nor disposable, or a video file in which
+# ffprobe finds no video stream (a picture attached to an audio file does not
+# count). An entry with no video file at all fails too: its subtitle-extension
+# files (a data file called .sub, say) would otherwise be read by the rename as
+# subtitles with no video and stop every other entry. Argument: entry path.
+assess_entry() {
+    local entry="$1" file base ext lower probe
+    local -a unknown=()
+    local -A seen=()
+    ASSESS_REASON=""
+    while IFS= read -r -d '' file; do
+        base="${file##*/}"
+        lower="${base,,}"
+        ext=""
+        [[ "$lower" == *.* ]] && ext="${lower##*.}"
+        if [[ -n "$ext" && "$ext" =~ ^(${VIDEO_EXTS}|${SIDECAR_SUB_EXTS})$ ]] || is_disposable "$base"; then
+            continue
+        fi
+        [[ -n "$ext" ]] || ext="(no extension)"
+        [[ -n "${seen[$ext]+set}" ]] && continue
+        seen["$ext"]=1
+        if [[ "$ext" == "(no extension)" ]]; then unknown+=("$ext"); else unknown+=(".$ext"); fi
+    done < <(find "$entry" -type f -print0)
+    if (( ${#unknown[@]} )); then
+        ASSESS_REASON="files the pipeline does not handle: ${unknown[*]:0:8}"
+        return 1
+    fi
+    if ! entry_has_video "$entry"; then
+        ASSESS_REASON="no video file inside"
+        return 1
+    fi
+    while IFS= read -r -d '' file; do
+        probe="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_type:stream_disposition=attached_pic -of csv=p=0 -i "$file" 2>/dev/null)" || probe=""
+        if [[ "$probe" != "video,0" ]]; then
+            ASSESS_REASON="no video stream in ${file##*/}"
+            return 1
+        fi
+    done < <(find "$entry" -type f -regextype posix-extended -iregex ".*\.(${VIDEO_EXTS})$" -print0 | LC_ALL=C sort -z)
+    return 0
+}
+
+# Assesses every top-level entry. Fills ASSESS_HELD (name -> 1), reports each
+# entry that fails, and builds EXCLUDE_ARGS, the media_rename.sh -E options that
+# keep the rename away from them. Counts ASSESS_HELD_COUNT.
+assess_entries() {
+    local entry name
     while IFS= read -r -d '' entry; do
-        entry_has_video "$entry" || continue
-        while IFS= read -r -d '' file; do
-            base="${file##*/}"
-            ext=""
-            [[ "$base" == *.* ]] && ext="${base##*.}"
-            ext="${ext,,}"
-            unused=0
-            if [[ "$ext" =~ ^(${VIDEO_EXTS})$ ]]; then
-                :
-            elif [[ "$ext" =~ ^(${SIDECAR_SUB_EXTS})$ ]]; then
-                dir="${file%/*}"
-                if (( ! DRY_RUN )) && [[ -z "$(find "$dir" -maxdepth 1 -type f -regextype posix-extended -iregex ".*\.(${VIDEO_EXTS})$" -print -quit)" ]]; then
-                    unused=1
-                fi
-            else
+        name="$(basename -- "$entry")"
+        if ! assess_entry "$entry"; then
+            ASSESS_HELD["$name"]=1
+            EXCLUDE_ARGS+=(-E "$name")
+            report_assess_hold "$name" "$ASSESS_REASON"
+        fi
+    done < <(list_entries)
+}
+
+# Prints the top-level entries of the source directory that passed the
+# assessment, NUL-delimited and sorted.
+list_ready_entries() {
+    local entry name
+    while IFS= read -r -d '' entry; do
+        name="${entry##*/}"
+        [[ -n "${ASSESS_HELD[$name]+set}" ]] || printf '%s\0' "$entry"
+    done < <(list_entries)
+}
+
+# Moves the files of one classified entry that the encoder never reads to
+# TRASH_DIR/TRASH_STAMP/, keeping their path under the source directory, then
+# removes the folders that leaves empty. A file is unused when it is on the
+# disposable list, or when it is a subtitle in a folder that holds no video: the
+# encoder reads a subtitle only beside its video, by the video's name. Every
+# other file is left alone, so what the assessment did not expect is never lost.
+# In a dry run nothing is moved and subtitles are not judged, because the rename
+# has not yet moved them. Counts PURGED (in a dry run, the files that would be
+# moved) and FAILED. Argument: entry path.
+purge_entry() {
+    local entry="$1" file base ext dir rel target unused
+    while IFS= read -r -d '' file; do
+        base="${file##*/}"
+        ext=""
+        [[ "$base" == *.* ]] && ext="${base##*.}"
+        ext="${ext,,}"
+        unused=0
+        if [[ -n "$ext" && "$ext" =~ ^(${VIDEO_EXTS})$ ]]; then
+            :
+        elif [[ -n "$ext" && "$ext" =~ ^(${SIDECAR_SUB_EXTS})$ ]]; then
+            dir="${file%/*}"
+            if (( ! DRY_RUN )) && [[ -z "$(find "$dir" -maxdepth 1 -type f -regextype posix-extended -iregex ".*\.(${VIDEO_EXTS})$" -print -quit)" ]]; then
                 unused=1
             fi
-            (( unused )) || continue
-            if (( DRY_RUN )); then
-                echo "  [DRY RUN] Would delete unused file: $file"
-                PURGED=$(( PURGED + 1 ))
-            elif rm -- "$file"; then
-                echo "Deleted unused file: $file"
-                log "DELETED (unused file): $file"
-                PURGED=$(( PURGED + 1 ))
-            else
-                echo "FAILED to delete unused file: $file" >&2
-                log "FAILED (delete unused file): $file"
-                FAILED=$(( FAILED + 1 ))
-            fi
-        done < <(find "$entry" -type f -print0)
-        (( DRY_RUN )) || find "$entry" -mindepth 1 -type d -empty -printf 'Removed empty folder: %p\n' -delete
-    done < <(list_entries)
-    (( ! DRY_RUN )) || echo "  [DRY RUN] Subtitles left behind by the rename are not previewed."
+        elif is_disposable "$base"; then
+            unused=1
+        fi
+        (( unused )) || continue
+        if (( DRY_RUN )); then
+            echo "  [DRY RUN] Would move to Trash: $file"
+            PURGED=$(( PURGED + 1 ))
+            continue
+        fi
+        rel="${file#"$SOURCE_DIR"/}"
+        target="${TRASH_DIR}/${TRASH_STAMP}/${rel}"
+        if mkdir -p -- "$(dirname -- "$target")" && mv -n -- "$file" "$target" && [[ ! -e "$file" ]]; then
+            echo "Moved to Trash: $file"
+            log "TRASHED (unused file): $file -> $target"
+            PURGED=$(( PURGED + 1 ))
+        else
+            echo "FAILED to move to Trash: $file" >&2
+            log "FAILED (trash unused file): $file"
+            FAILED=$(( FAILED + 1 ))
+        fi
+    done < <(find "$entry" -type f -print0)
+    (( DRY_RUN )) || find "$entry" -mindepth 1 -type d -empty -printf 'Removed empty folder: %p\n' -delete
 }
 
 # Asks media_classify.py for the category of one entry. Sets CLASS_CATEGORY and
@@ -580,7 +695,8 @@ merge_entry() {
 # reports why it stays: gone since the listing (a failure), no video inside
 # (held), no category chosen (a decision, or deferred to the next run), or its
 # name already in the category folder: a folder is merged into the existing one
-# (merge_entry), anything else is a collision. Checks the dry-run flag
+# (merge_entry), anything else is a collision. A classified entry is tidied
+# first (purge_entry). Checks the dry-run flag
 # itself. Counts PROMOTED, MERGED, HELD, UNCLASSIFIED, DEFERRED_LOOKUP, COLLIDED or
 # FAILED. Sets nothing else. Argument: entry path.
 ingest_entry() {
@@ -601,6 +717,9 @@ ingest_entry() {
         3) report_deferred "$name" "$CLASS_REASON"; return 0 ;;
         *) report_failure "$name (classifier: $CLASS_REASON)"; return 0 ;;
     esac
+    # Only an entry the classifier placed is tidied, so one that stays for a
+    # person keeps every file.
+    purge_entry "$entry"
     dest="${HOLD_DIR}/${CLASS_CATEGORY}/${name}"
     if [[ -e "$dest" || -L "$dest" ]]; then
         if [[ -d "$entry" && ! -L "$entry" && -d "$dest" ]]; then
@@ -650,6 +769,10 @@ fi
 echo "Starting ingest: $SOURCE_DIR -> $HOLD_DIR"
 echo "----------------------------------------------------------------"
 
+# 0. ASSESS
+echo "=== Assess ==="
+assess_entries
+
 # 1. SNAPSHOT
 SIG_START="$(tree_signature "$SOURCE_DIR")"
 
@@ -657,10 +780,10 @@ SIG_START="$(tree_signature "$SOURCE_DIR")"
 echo "=== Preview: media_rename.sh -n -x ==="
 PREVIEW_RC=0
 if (( DRY_RUN )); then
-    "$RENAME_SH" -n -x -O "$OPERATIONAL_DIR" "$SOURCE_DIR" || PREVIEW_RC=$?
+    "$RENAME_SH" -n -x -O "$OPERATIONAL_DIR" ${EXCLUDE_ARGS[@]+"${EXCLUDE_ARGS[@]}"} "$SOURCE_DIR" || PREVIEW_RC=$?
 else
     PREVIEW_FILE="${WORK_DIR}/preview.txt"
-    progress_run "Previewing the rename" "$RENAME_SH" -n -x -O "$OPERATIONAL_DIR" "$SOURCE_DIR" > "$PREVIEW_FILE" 2>&1 || PREVIEW_RC=$?
+    progress_run "Previewing the rename" "$RENAME_SH" -n -x -O "$OPERATIONAL_DIR" ${EXCLUDE_ARGS[@]+"${EXCLUDE_ARGS[@]}"} "$SOURCE_DIR" > "$PREVIEW_FILE" 2>&1 || PREVIEW_RC=$?
     cat -- "$PREVIEW_FILE"
 fi
 if (( PREVIEW_RC != 0 )); then
@@ -678,8 +801,15 @@ if (( PREVIEW_RC != 0 )); then
     fi
 fi
 if (( DRY_RUN )); then
-    purge_unused_files
+    while IFS= read -r -d '' ENTRY; do
+        entry_has_video "$ENTRY" && purge_entry "$ENTRY"
+    done < <(list_ready_entries)
+    echo "  [DRY RUN] Subtitles left behind by the rename are not previewed."
     echo "[DRY RUN] The preview is clean. A real run renames, then sorts every entry of $SOURCE_DIR that holds a video into a category folder under $HOLD_DIR. Categories are chosen from the renamed names, so they are not previewed."
+    if (( ASSESS_HELD_COUNT > 0 )); then
+        echo "NEEDS A DECISION: $ASSESS_HELD_COUNT assessed-out entr$( (( ASSESS_HELD_COUNT == 1 )) && echo y || echo ies ) above stay untouched in a real run, which then exits 2."
+        exit 2
+    fi
     exit 0
 fi
 
@@ -688,7 +818,7 @@ echo "=== Rename: media_rename.sh -x ==="
 log "Rename started: $SOURCE_DIR"
 RENAME_RC=0
 RENAME_FILE="${WORK_DIR}/rename.txt"
-progress_run "Renaming" "$RENAME_SH" -x -O "$OPERATIONAL_DIR" "$SOURCE_DIR" < /dev/null > "$RENAME_FILE" 2>&1 || RENAME_RC=$?
+progress_run "Renaming" "$RENAME_SH" -x -O "$OPERATIONAL_DIR" ${EXCLUDE_ARGS[@]+"${EXCLUDE_ARGS[@]}"} "$SOURCE_DIR" < /dev/null > "$RENAME_FILE" 2>&1 || RENAME_RC=$?
 cat -- "$RENAME_FILE"
 if (( RENAME_RC != 0 && RENAME_RC != 2 )); then
     echo "STOPPED: media_rename.sh exited $RENAME_RC; nothing was moved." >&2
@@ -717,14 +847,12 @@ if (( RENAME_RC == 2 )); then
 fi
 
 # Files the encoder never reads would keep an entry from being moved to the backup
-# after the encode, so a clean rename is followed by their deletion.
-if (( RENAME_RC == 0 )); then
-    purge_unused_files
-fi
+# after the encode. They are tidied per entry in ingest_entry, after the entry has
+# been classified.
 
 # 4. CLASSIFY AND MOVE
 echo "=== Classify and move to $HOLD_DIR ==="
-mapfile -d '' ENTRIES < <(list_entries)
+mapfile -d '' ENTRIES < <(list_ready_entries)
 ENTRY_TOTAL=${#ENTRIES[@]}
 for ENTRY in ${ENTRIES[@]+"${ENTRIES[@]}"}; do
     ENTRY_NUM=$(( ENTRY_NUM + 1 ))
@@ -736,7 +864,8 @@ echo ""
 echo "------------------------------------------"
 echo " Ingest complete"
 echo "  Moved:      $PROMOTED"
-echo "  Purged:     $PURGED  (files the encoder never reads, deleted from entries holding a video)"
+echo "  Assessed:   $ASSESS_HELD_COUNT  (files the pipeline does not handle, or no video stream; left untouched in $SOURCE_DIR)"
+echo "  Tidied:     $PURGED  (files the encoder never reads, moved to $TRASH_DIR/$TRASH_STAMP from classified entries)"
 echo "  Held:       $HELD  (no video file inside; left in $SOURCE_DIR)"
 echo "  Unplaced:   $UNCLASSIFIED  (no category chosen; left in $SOURCE_DIR, see the review file)"
 echo "  Deferred:   $DEFERRED_LOOKUP  (a lookup could not complete; the next run retries)"
@@ -745,7 +874,7 @@ echo "  Collisions: $COLLIDED  (a file already exists in its category folder, or
 echo "  Failed:     $FAILED"
 echo "  Runtime:    $(format_runtime "$SECONDS")"
 echo "------------------------------------------"
-log "Ingest complete: Moved=$PROMOTED Held=$HELD Unplaced=$UNCLASSIFIED Deferred=$DEFERRED_LOOKUP Collisions=$COLLIDED Purged=$PURGED Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
+log "Ingest complete: Moved=$PROMOTED Held=$HELD Unplaced=$UNCLASSIFIED Deferred=$DEFERRED_LOOKUP Collisions=$COLLIDED Assessed=$ASSESS_HELD_COUNT Tidied=$PURGED Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
 echo "Log saved to: $LOG_FILE"
 FINAL_RC=0
 if (( FAILED > 0 )); then
