@@ -248,8 +248,10 @@
 #   Title casing: Title Case small words (a an and but by for in nor of on or
 #   the to at) inside a movie, series or episode title or an extra's name are
 #   lowercased, except the first and last word, a word after ": ; . ! ? ( [ -"
-#   or a dash, and an all-caps word. Folders named from those titles follow.
-#   Nothing is ever capitalized.
+#   or a dash, an all-caps word, an article or preposition right after a number
+#   or a Roman numeral ("Episode IV A New Hope"), and any title in which more
+#   than half of the words of two or more letters are all caps. Folders named
+#   from those titles follow. Nothing is ever capitalized.
 #
 #   Episode folder layout outside a show folder: every episode video and
 #   subtitle is placed at

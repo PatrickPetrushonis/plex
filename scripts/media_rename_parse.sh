@@ -237,22 +237,42 @@ clean_spaced_title() {
 
 # Words lowercased when they appear mid-title in Title Case.
 SMALL_WORDS=" a an and but by for in nor of on or the to at "
+# Small words that can open a subtitle whose colon or hyphen is missing: after a number
+# or a Roman numeral ("Episode IV A New Hope", "Ice Age 2 The Meltdown") they stay as
+# written. The conjunctions are not in it: "Part 2 and 3" is not a subtitle.
+SUBTITLE_LEAD_WORDS=" a an the in on of to for by at "
+ROMAN_NUMERAL='^(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)$'
 CLAUSE_END='[:;.!?([–—-]$'
 
 # Prints TITLE with every Title Case small word lowercased unless it is the
 # first or last word, follows a clause break, or carries punctuation. All-caps
 # and already-lowercase words are left alone, and nothing is ever capitalized.
+# A title in which more than half of the words of two or more letters are all
+# caps is returned as written, and an article or preposition (SUBTITLE_LEAD_WORDS)
+# right after a number or a Roman numeral keeps its case: the colon or hyphen
+# that would mark a subtitle is often missing from a file name.
 # Sets nothing.
 fix_small_word_case() {
-    local s="$1" out="" w lw prev="" i n
+    local s="$1" out="" w lw prev="" i n letters=0 caps=0
     local -a words
     read -ra words <<< "$s"
     n=${#words[@]}
+    for w in "${words[@]}"; do
+        if [[ "$w" =~ ^[[:alpha:]]{2,}$ ]]; then
+            letters=$(( letters + 1 ))
+            [[ "$w" == "${w^^}" ]] && caps=$(( caps + 1 ))
+        fi
+    done
+    if (( letters >= 2 && caps * 2 > letters )); then
+        printf '%s' "${words[*]}"
+        return 0
+    fi
     for i in "${!words[@]}"; do
         w="${words[$i]}"; lw="${w,,}"
         if (( i > 0 && i < n - 1 )) && [[ "$w" =~ ^[[:alpha:]]+$ ]] \
             && [[ "$SMALL_WORDS" == *" $lw "* && "$w" == "${w^}" && "$w" != "$lw" && "${w:1}" == "${lw:1}" ]] \
-            && [[ ! "$prev" =~ $CLAUSE_END ]]; then
+            && [[ ! "$prev" =~ $CLAUSE_END ]] \
+            && ! { [[ "$SUBTITLE_LEAD_WORDS" == *" $lw "* ]] && [[ "$prev" =~ [0-9] || "$prev" =~ $ROMAN_NUMERAL ]]; }; then
             w="$lw"
         fi
         out+="${out:+ }$w"
