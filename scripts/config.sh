@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # config.sh: Paths and settings for media.sh. Source, don't run directly.
 # VIDEOS_BASE, DOWNLOADS_BASE, NAS_MOUNT, CRF, PRESET, TUNE, MAX_COPY_KBPS and
-# ARCHIVE_SETTLE_SECONDS take overrides at call time, e.g.:
+# STAGE_SETTLE_SECONDS take overrides at call time, e.g.:
 #   VIDEOS_BASE=/mnt/scratch/Videos ./media.sh encode
 #   DOWNLOADS_BASE=/mnt/scratch/Downloads ./media.sh rename
-#   NAS_MOUNT=/mnt/other/plexmedia ./media.sh archive -n
+#   NAS_MOUNT=/mnt/other/plexmedia ./media.sh stage -n
 #   CRF=18 PRESET=slow ./media.sh encode
 #   TUNE=animation MAX_COPY_KBPS=0 ./media.sh encode
 # The directories below derive from the three base variables; a direct override is ignored.
 #
 # shellcheck disable=SC2034
-# File-wide: INPUT_DIR, UNENCODED_DIR, DOWNLOADS_INPUT_DIR, NAS_ARCHIVE_DIR,
-# NAS_LIBRARY_DIR, ARCHIVE_SETTLE_SECONDS and ENCODER_ARGS are
+# File-wide: INPUT_DIR, UNENCODED_DIR, DOWNLOADS_INPUT_DIR, NAS_STAGE_DIR,
+# NAS_LIBRARY_DIR, STAGE_SETTLE_SECONDS and ENCODER_ARGS are
 # written here and read by media.sh; shellcheck cannot see across that boundary standalone.
 
 : "${VIDEOS_BASE:=$HOME/Videos}"
 : "${DOWNLOADS_BASE:=$HOME/Downloads}"
 # Mount point of the NAS share (see nas_setup_mount.sh). The share root, not a
-# subpath: nas_setup_mount.sh refuses a "#" in a subpath, so the "#archive"
+# subpath: nas_setup_mount.sh refuses a "#" in a subpath, so the "#staging"
 # folder name is added below instead.
 : "${NAS_MOUNT:=/mnt/nas/plexmedia}"
 
@@ -29,10 +29,10 @@ UNENCODED_DIR="$VIDEOS_BASE/unencoded"
 
 DOWNLOADS_INPUT_DIR="$DOWNLOADS_BASE/Complete"
 
-# NAS folder that media_archive.sh fills from $ARCHIVE_DIR.
-NAS_ARCHIVE_DIR="$NAS_MOUNT/#archive"
+# NAS folder that media_stage.sh fills from $ARCHIVE_DIR.
+NAS_STAGE_DIR="$NAS_MOUNT/#staging"
 
-# NAS folder whose category folders media_promote.sh moves finished files into.
+# NAS folder whose category folders media_prod.sh moves finished files into.
 NAS_LIBRARY_DIR="$NAS_MOUNT"
 
 CRF="${CRF:-20}"
@@ -46,9 +46,9 @@ TUNE="${TUNE:-}"
 # re-encoded instead of copied, so Blu-ray remuxes shrink; 0 always copies.
 MAX_COPY_KBPS="${MAX_COPY_KBPS:-8000}"
 
-# Seconds a file in $ARCHIVE_DIR must have gone unmodified before archive moves it,
+# Seconds a file in $ARCHIVE_DIR must have gone unmodified before stage moves it,
 # so a copy media_encode.sh -M is still writing is not picked up; 0 skips the check.
-ARCHIVE_SETTLE_SECONDS="${ARCHIVE_SETTLE_SECONDS:-60}"
+STAGE_SETTLE_SECONDS="${STAGE_SETTLE_SECONDS:-60}"
 
 ENCODER_ARGS=(-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR")
 [[ -z "$TUNE" ]] || ENCODER_ARGS+=(-T "$TUNE")

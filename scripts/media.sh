@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # media.sh: Runs a pipeline stage with the settings in config.sh.
 #
-# Usage: ./media.sh <encode|rename|ingest|release|archive|promote> [-n] [release options and items]
+# Usage: ./media.sh <encode|rename|ingest|release|stage|prod> [-n] [release options and items]
 #   encode   Runs media_encode.sh on $INPUT_DIR.
 #   rename   Runs media_rename.sh on $DOWNLOADS_INPUT_DIR, renaming the files into Plex naming.
 #   ingest   Runs media_ingest.sh: previews the rename of $DOWNLOADS_INPUT_DIR,
@@ -12,11 +12,11 @@
 #            $INPUT_DIR, keeping the category folder. Everything after "release" goes to
 #            media_release.sh: -a (all), items, and -- to end the options. With neither -a
 #            nor an item, it lists the held entries.
-#   archive  Runs media_archive.sh: moves the encoded files in $ARCHIVE_DIR to $NAS_ARCHIVE_DIR,
+#   stage    Runs media_stage.sh: moves the encoded files in $ARCHIVE_DIR to $NAS_STAGE_DIR,
 #            category by category, merging into the folders already there. Needs the share
 #            mounted at $NAS_MOUNT. Exits 2 when a file collides or a top-level entry is not
 #            a category folder on the NAS.
-#   promote  Runs media_promote.sh: moves the finished files in $NAS_ARCHIVE_DIR into the
+#   prod     Runs media_prod.sh: moves the finished files in $NAS_STAGE_DIR into the
 #            category folders of $NAS_LIBRARY_DIR with a rename inside the share. Needs the
 #            share mounted at $NAS_MOUNT. Exits 2 when a file collides or a top-level entry
 #            is not a category folder in the library.
@@ -68,15 +68,15 @@ while (( $# )); do
     case "$arg" in
         -n) DRY_ARGS=(-n); MODE="DRY RUN" ;;
         -h|--help) usage ;;
-        encode|rename|ingest|release|archive|promote)
+        encode|rename|ingest|release|stage|prod)
             [[ -z "$COMMAND" ]] || { echo "ERROR: more than one command: $COMMAND, $arg" >&2; exit 1; }
             COMMAND="$arg" ;;
         *) echo "ERROR: unknown argument: $arg" >&2
-           echo "Usage: $0 <encode|rename|ingest|release|archive|promote> [-n]" >&2
+           echo "Usage: $0 <encode|rename|ingest|release|stage|prod> [-n]" >&2
            exit 1 ;;
     esac
 done
-[[ -n "$COMMAND" ]] || { echo "Usage: $0 <encode|rename|ingest|release|archive|promote> [-n]" >&2; exit 1; }
+[[ -n "$COMMAND" ]] || { echo "Usage: $0 <encode|rename|ingest|release|stage|prod> [-n]" >&2; exit 1; }
 
 echo "[$MODE] media.sh $COMMAND"
 
@@ -100,14 +100,14 @@ case "$COMMAND" in
         ./media_release.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -S "$UNENCODED_DIR" -D "$INPUT_DIR" \
             -O "$OUTPUT_DIR" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
         ;;
-    archive)
-        # -O puts archive logs beside media_encode.sh's and media_release.sh's in $OUTPUT_DIR/Logs.
-        ./media_archive.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -m "$NAS_MOUNT" -w "$ARCHIVE_SETTLE_SECONDS" \
-            -O "$OUTPUT_DIR" "$ARCHIVE_DIR" "$NAS_ARCHIVE_DIR"
+    stage)
+        # -O puts stage logs beside media_encode.sh's and media_release.sh's in $OUTPUT_DIR/Logs.
+        ./media_stage.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -m "$NAS_MOUNT" -w "$STAGE_SETTLE_SECONDS" \
+            -O "$OUTPUT_DIR" "$ARCHIVE_DIR" "$NAS_STAGE_DIR"
         ;;
-    promote)
-        # -O puts promote logs beside the archive logs in $OUTPUT_DIR/Logs.
-        ./media_promote.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -m "$NAS_MOUNT" \
-            -O "$OUTPUT_DIR" "$NAS_ARCHIVE_DIR" "$NAS_LIBRARY_DIR"
+    prod)
+        # -O puts prod logs beside the stage logs in $OUTPUT_DIR/Logs.
+        ./media_prod.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -m "$NAS_MOUNT" \
+            -O "$OUTPUT_DIR" "$NAS_STAGE_DIR" "$NAS_LIBRARY_DIR"
         ;;
 esac

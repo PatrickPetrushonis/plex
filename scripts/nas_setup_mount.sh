@@ -2,7 +2,7 @@
 # nas_setup_mount.sh: Mounts a CIFS/SMB share (e.g. a NAS) as a
 # stable local mountpoint, owned by a real (non-root) user, via
 # /etc/fstab - so batch tools in this project that refuse to run as root
-# (media_archive.sh by default; the others when pointed at the share) can
+# (media_stage.sh by default; the others when pointed at the share) can
 # read/write it directly.
 #
 # This is a one-time system-setup script and is the one place in this
@@ -413,4 +413,4 @@ if (( SKIP_MOUNT )); then
 fi
 
 echo ""
-echo "Done. Set NAS_MOUNT to $MOUNTPOINT (environment or config.sh) for media.sh archive."
+echo "Done. Set NAS_MOUNT to $MOUNTPOINT (environment or config.sh) for media.sh stage."

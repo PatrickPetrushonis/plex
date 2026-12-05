@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# media_archive.sh: Move encoded files from the local archive directory to the NAS
-#             archive directory, merging into the folders already there.
+# media_stage.sh: Move encoded files from the local encoded directory to the NAS
+#             staging directory, merging into the folders already there.
 #
-# Usage:  ./media_archive.sh -m <mount_point> [OPTIONS] <source_dir> <nas_archive_dir>
+# Usage:  ./media_stage.sh -m <mount_point> [OPTIONS] <source_dir> <nas_stage_dir>
 #
 # Each top-level directory of <source_dir> is a category ("Series", "Movies")
-# and must already exist in <nas_archive_dir>; no category is ever created.
+# and must already exist in <nas_stage_dir>; no category is ever created.
 # Files under a category keep their relative path, and existing show and movie
 # folders on the NAS are merged into at file level. A top-level entry that is
 # not a category folder on the NAS (a loose file, or a title folder that was
@@ -113,7 +113,7 @@ done
 shift $(( OPTIND - 1 ))
 
 if [[ $# -ne 2 || -z "$MOUNT_POINT" ]]; then
-    echo "Usage: $0 -m <mount_point> [OPTIONS] <source_dir> <nas_archive_dir>" >&2
+    echo "Usage: $0 -m <mount_point> [OPTIONS] <source_dir> <nas_stage_dir>" >&2
     echo "  Run $0 -h for full help." >&2
     exit 1
 fi
@@ -153,7 +153,7 @@ if ! mountpoint -q -- "$MOUNT_REAL"; then
     exit 1
 fi
 if [[ ! -d "$NAS_DIR" ]]; then
-    echo "ERROR: NAS archive directory '$NAS_DIR' does not exist on the mounted share." >&2
+    echo "ERROR: NAS staging directory '$NAS_DIR' does not exist on the mounted share." >&2
     exit 1
 fi
 NAS_REAL="$(realpath -- "$NAS_DIR")"
@@ -189,10 +189,10 @@ if (( ! DRY_RUN )); then
     LOCK_DIR="${OPERATIONAL_DIR}/.locks"
     mkdir -p -- "$LOCK_DIR"
     LOCK_HASH="$(printf '%s' "$SOURCE_REAL" | sha256sum | cut -d' ' -f1)"
-    LOCK_PATH="${LOCK_DIR}/archive_${LOCK_HASH}.lock"
+    LOCK_PATH="${LOCK_DIR}/stage_${LOCK_HASH}.lock"
     exec 7>"$LOCK_PATH"
     if ! flock -n 7; then
-        echo "ERROR: another archive run is already active against $SOURCE_DIR (lock: $LOCK_PATH)" >&2
+        echo "ERROR: another stage run is already active against $SOURCE_DIR (lock: $LOCK_PATH)" >&2
         exit 1
     fi
     # Registered only after the lock is acquired, so a failed acquisition never
@@ -202,7 +202,7 @@ if (( ! DRY_RUN )); then
 
     LOG_DIR="${OPERATIONAL_DIR}/Logs"
     mkdir -p -- "$LOG_DIR"
-    LOG_FILE="${LOG_DIR}/Archive_$(date '+%Y-%m-%d_%H%M').txt"
+    LOG_FILE="${LOG_DIR}/Stage_$(date '+%Y-%m-%d_%H%M').txt"
 fi
 
 # Appends one timestamped line to LOG_FILE. Sets nothing.
@@ -250,7 +250,7 @@ list_category_files() {
 # MOVED, WAITING, COLLIDED or FAILED and always returns 0, so one bad file
 # never ends the batch. Reads FILE_NUM and FILE_TOTAL for the progress labels.
 # Arguments: absolute source path, path relative to the source directory.
-archive_file() {
+stage_file() {
     local src="$1" rel="$2"
     local dest="${NAS_REAL}/${rel}" dest_dir base before after now mtime dest_size
     local place="[${FILE_NUM}/${FILE_TOTAL}]" copy_started
@@ -325,9 +325,9 @@ archive_file() {
     return 0
 }
 
-echo "Starting archive: $SOURCE_REAL -> $NAS_REAL"
+echo "Starting stage: $SOURCE_REAL -> $NAS_REAL"
 echo "----------------------------------------------------------------"
-log "Archive started: $SOURCE_REAL -> $NAS_REAL"
+log "Stage started: $SOURCE_REAL -> $NAS_REAL"
 
 while IFS= read -r -d '' ENTRY; do
     CATEGORY="$(basename -- "$ENTRY")"
@@ -351,7 +351,7 @@ while IFS= read -r -d '' ENTRY; do
     FILE_NUM=0
     for FILE in ${CATEGORY_FILES[@]+"${CATEGORY_FILES[@]}"}; do
         FILE_NUM=$(( FILE_NUM + 1 ))
-        archive_file "$FILE" "${FILE#"$SOURCE_REAL"/}"
+        stage_file "$FILE" "${FILE#"$SOURCE_REAL"/}"
     done
 
     # Folders emptied by the moves are removed innermost first. The category
@@ -365,9 +365,9 @@ done < <(find "$SOURCE_REAL" -mindepth 1 -maxdepth 1 -print0 | sort -z)
 # Summary
 echo ""
 echo "------------------------------------------"
-echo " Archive complete"
+echo " Stage complete"
 if (( DRY_RUN )); then
-    echo "  Would move: $MOVED  (dry run: nothing copied or deleted; re-run without -n to archive)"
+    echo "  Would move: $MOVED  (dry run: nothing copied or deleted; re-run without -n to stage)"
 else
     echo "  Moved:      $MOVED"
 fi
@@ -377,7 +377,7 @@ echo "  Held:       $NOT_CATEGORY  (not a category folder on the NAS; left in $S
 echo "  Failed:     $FAILED"
 echo "  Runtime:    $(format_runtime "$SECONDS")"
 echo "------------------------------------------"
-log "Archive complete: Moved=$MOVED Waiting=$WAITING Collisions=$COLLIDED Held=$NOT_CATEGORY Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
+log "Stage complete: Moved=$MOVED Waiting=$WAITING Collisions=$COLLIDED Held=$NOT_CATEGORY Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
 (( DRY_RUN )) || echo "Log saved to: $LOG_FILE"
 
 (( FAILED == 0 )) || exit 1

@@ -15,14 +15,14 @@ plex/
 ├── logs/                           Label pipeline logs (created on first run; not committed)
 └── scripts/
     ├── config.sh                   Paths and encoder settings, sourced by media.sh
-    ├── media.sh                    Run a stage: `media.sh encode|rename|ingest|release|archive|promote [-n]`; -n previews it (nothing is written, renamed or moved); prints [DRY RUN] or [LIVE] first
+    ├── media.sh                    Run a stage: `media.sh encode|rename|ingest|release|stage|prod [-n]`; -n previews it (nothing is written, renamed or moved); prints [DRY RUN] or [LIVE] first
     ├── media_ingest.sh             Unattended stage from the completed-downloads directory to the holding directory: rename preview, real rename only when the preview is clean, then move (called by media.sh; can also be run standalone)
     ├── media_categories.sh         Shared: the eight category folders the holding and input directories are sorted into (read by media_ingest.sh and media_release.sh)
     ├── media_classify.py           Chooses a category folder for one ingested entry: series or movie, animation or live action, short, series movie (called by media_ingest.sh)
     ├── media_release.sh            Moves held entries from the holding directory to the encoder's input directory (called by media.sh; can also be run standalone)
-    ├── media_archive.sh            Moves encoded files from the local archive directory to the NAS archive directory, category by category, with copy verification (called by media.sh; can also be run standalone)
+    ├── media_stage.sh              Moves encoded files from the local encoded directory to the NAS staging directory, category by category, with copy verification (called by media.sh; can also be run standalone)
     ├── media_progress.sh           Shared: the spinner, elapsed time and runtime helpers (sourced by the media scripts and `plex_labels.sh`)
-    ├── media_promote.sh            Moves finished files from the NAS archive directory into the library category folders beside it, by rename inside the share (called by media.sh; can also be run standalone)
+    ├── media_prod.sh               Moves finished files from the NAS staging directory into the library category folders beside it, by rename inside the share (called by media.sh; can also be run standalone)
     ├── media_encode.sh             Core batch encoder: copy/transcode decisions, HDR-to-SDR conversion, output verification (called by media.sh; can also be run standalone)
     ├── media_encode_args.sh        Shared: media_encode.sh's ffmpeg argument builders for video, audio and embedded subtitle tracks
     ├── media_rename.sh             Plex-convention renamer for movies + TV episodes + subtitles (called by media.sh; can also be run standalone)
@@ -53,7 +53,7 @@ plex/
 
 ### Mount the NAS share
 
-`nas_setup_mount.sh` mounts a CIFS/SMB share (for example a NAS) at a stable local path, owned by a normal user, so the pipeline scripts, which refuse to run as root, can read and write it. `media_archive.sh` and `media_promote.sh` are the stages that write to it. It is the one script in this repo that must run as root: installing `cifs-utils`, writing `/etc/fstab` and mounting all need it.
+`nas_setup_mount.sh` mounts a CIFS/SMB share (for example a NAS) at a stable local path, owned by a normal user, so the pipeline scripts, which refuse to run as root, can read and write it. `media_stage.sh` and `media_prod.sh` are the steps that write to it. It is the one script in this repo that must run as root: installing `cifs-utils`, writing `/etc/fstab` and mounting all need it.
 
 ```bash
 cd scripts
@@ -61,7 +61,7 @@ cd scripts
 sudo ./nas_setup_mount.sh -p Movies nas.local media /mnt/nas/movies  # do it
 ```
 
-For the archive stage, mount the whole share (no `-p`) and let `NAS_ARCHIVE_DIR` add the `#archive` folder, since `nas_setup_mount.sh` refuses a `#` in a subpath:
+For the stage step, mount the whole share (no `-p`) and let `NAS_STAGE_DIR` add the `#staging` folder, since `nas_setup_mount.sh` refuses a `#` in a subpath:
 
 ```bash
 sudo ./nas_setup_mount.sh nas.local plexmedia /mnt/nas/plexmedia
@@ -100,8 +100,8 @@ Runs `shellcheck -x` on every `.sh` file under `scripts/` (installing shellcheck
 | Ingest | `media.sh ingest` | `$DOWNLOADS_INPUT_DIR` (`$DOWNLOADS_BASE/Complete`) | Renames in place, then sorts entries into category folders under `$UNENCODED_DIR` (`$VIDEOS_BASE/unencoded`), the holding directory |
 | Release | `media.sh release` | `$UNENCODED_DIR` (`Category/Entry`) | `$INPUT_DIR` (`$VIDEOS_BASE/input`), keeping the category folder |
 | Encode | `media.sh encode` | `$INPUT_DIR` | `$OUTPUT_DIR` (`.tmp` files and logs), then `$ARCHIVE_DIR` (`encoded`, from `-M`) and `$BACKUP_DIR` (`backup`, the sources, from `-A`) |
-| Archive | `media.sh archive` | `$ARCHIVE_DIR` | `$NAS_ARCHIVE_DIR` (`$NAS_MOUNT/#archive`), then removes the local copy |
-| Promote | `media.sh promote` | `$NAS_ARCHIVE_DIR` | `$NAS_LIBRARY_DIR` (`$NAS_MOUNT`, into its category folders) |
+| Stage | `media.sh stage` | `$ARCHIVE_DIR` | `$NAS_STAGE_DIR` (`$NAS_MOUNT/#staging`), then removes the local copy |
+| Prod | `media.sh prod` | `$NAS_STAGE_DIR` | `$NAS_LIBRARY_DIR` (`$NAS_MOUNT`, into its category folders) |
 
 No script moves `$BACKUP_DIR` to cold storage.
 
@@ -164,25 +164,25 @@ CRF=18 PRESET=slow ./media.sh encode
 VIDEOS_BASE=/mnt/scratch/Videos ./media.sh encode -n
 ```
 
-### 4. Archive encoded files to the NAS (on demand)
+### 4. Stage: move encoded files to the NAS (on demand)
 
 ```bash
 cd scripts
-./media.sh archive -n   # preview: nothing is copied or deleted
-./media.sh archive      # run it for real
+./media.sh stage -n     # preview: nothing is copied or deleted
+./media.sh stage        # run it for real
 ```
 
-`media.sh archive` moves the files in `$ARCHIVE_DIR` to `$NAS_ARCHIVE_DIR`, category by category, and deletes each local file only after the NAS copy is verified. It ends before any work when `$NAS_MOUNT` is not mounted. A collision, or a top-level entry that is not a category folder on the NAS, leaves the file in place and exits 2. See [`media_archive.sh`](#media_archivesh).
+`media.sh stage` moves the files in `$ARCHIVE_DIR` to `$NAS_STAGE_DIR`, category by category, and deletes each local file only after the NAS copy is verified. It ends before any work when `$NAS_MOUNT` is not mounted. A collision, or a top-level entry that is not a category folder on the NAS, leaves the file in place and exits 2. See [`media_stage.sh`](#media_stagesh).
 
-### 5. Promote finished files into the library folders (on demand)
+### 5. Prod: move staged files into the library folders (on demand)
 
 ```bash
 cd scripts
-./media.sh promote -n   # preview: nothing is moved
-./media.sh promote      # run it for real
+./media.sh prod -n      # preview: nothing is moved
+./media.sh prod         # run it for real
 ```
 
-`media.sh promote` moves the files in `$NAS_ARCHIVE_DIR` into the matching category folders of `$NAS_LIBRARY_DIR`. The archive stage fills `$NAS_ARCHIVE_DIR`, which the media server does not read, and renames a file to its final name only after the copy is verified; promote then moves it with a rename inside the share, so the library never holds a file that is still being copied. It ends before any work when `$NAS_MOUNT` is not mounted. A collision, or a top-level entry that is not a category folder in the library, leaves the file in place and exits 2. See [`media_promote.sh`](#media_promotesh).
+`media.sh prod` moves the files in `$NAS_STAGE_DIR` into the matching category folders of `$NAS_LIBRARY_DIR`. The stage step fills `$NAS_STAGE_DIR`, which the media server does not read, and renames a file to its final name only after the copy is verified; prod then moves it with a rename inside the share, so the library never holds a file that is still being copied. It ends before any work when `$NAS_MOUNT` is not mounted. A collision, or a top-level entry that is not a category folder in the library, leaves the file in place and exits 2. See [`media_prod.sh`](#media_prodsh).
 
 ### 6. Scan a library for subtitle risk (optional, read-only)
 
@@ -211,14 +211,14 @@ See [Plex labels](#plex-labels-age-and-target) for the rules, the inputs and eac
 
 ## `config.sh`
 
-Defines three independent variable groups: the video-library pipeline (from `VIDEOS_BASE`), the completed-downloads directory the rename and ingest stages read (from `DOWNLOADS_BASE`) and the NAS share the archive stage writes to (from `NAS_MOUNT`):
+Defines three independent variable groups: the video-library pipeline (from `VIDEOS_BASE`), the completed-downloads directory the rename and ingest stages read (from `DOWNLOADS_BASE`) and the NAS share the stage step writes to (from `NAS_MOUNT`):
 
 | Variable | Default | Passed to |
 |---|---|---|
 | `VIDEOS_BASE` | `$HOME/Videos` | Base for the five video-library directory variables below |
 | `INPUT_DIR` | `$VIDEOS_BASE/input` | `media_encode.sh` positional arg |
 | `OUTPUT_DIR` | `$VIDEOS_BASE/output` | `media_encode.sh` `-o` (via `ENCODER_ARGS`) |
-| `ARCHIVE_DIR` | `$VIDEOS_BASE/encoded` | `media_encode.sh` `-M` (via `ENCODER_ARGS`); `media_archive.sh` source directory (positional arg) |
+| `ARCHIVE_DIR` | `$VIDEOS_BASE/encoded` | `media_encode.sh` `-M` (via `ENCODER_ARGS`); `media_stage.sh` source directory (positional arg) |
 | `BACKUP_DIR` | `$VIDEOS_BASE/backup` | `media_encode.sh` `-A` (via `ENCODER_ARGS`) |
 | `UNENCODED_DIR` | `$VIDEOS_BASE/unencoded` | `media_ingest.sh` holding directory (positional arg); `media_release.sh` `-S` |
 | `CRF` | `20` | `media_encode.sh` `-c` (via `ENCODER_ARGS`) |
@@ -227,12 +227,12 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `MAX_COPY_KBPS` | `8000` | `media_encode.sh` `-K` (via `ENCODER_ARGS`) |
 | `DOWNLOADS_BASE` | `$HOME/Downloads` | `media_rename.sh` and `media_ingest.sh` `-O` (lock/log location only, not the target) |
 | `DOWNLOADS_INPUT_DIR` | `$DOWNLOADS_BASE/Complete` | `media_rename.sh` and `media_ingest.sh` positional arg (the actual target) |
-| `NAS_MOUNT` | `/mnt/nas/plexmedia` | `media_archive.sh` `-m` (the share's mount point) |
-| `NAS_ARCHIVE_DIR` | `$NAS_MOUNT/#archive` | `media_archive.sh` positional arg (the destination); `media_promote.sh` positional arg (the source) |
-| `NAS_LIBRARY_DIR` | `$NAS_MOUNT` | `media_promote.sh` positional arg (the destination) |
-| `ARCHIVE_SETTLE_SECONDS` | `60` | `media_archive.sh` `-w` |
+| `NAS_MOUNT` | `/mnt/nas/plexmedia` | `media_stage.sh` `-m` (the share's mount point) |
+| `NAS_STAGE_DIR` | `$NAS_MOUNT/#staging` | `media_stage.sh` positional arg (the destination); `media_prod.sh` positional arg (the source) |
+| `NAS_LIBRARY_DIR` | `$NAS_MOUNT` | `media_prod.sh` positional arg (the destination) |
+| `STAGE_SETTLE_SECONDS` | `60` | `media_stage.sh` `-w` |
 
-No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh archive` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS` and `ARCHIVE_SETTLE_SECONDS` take overrides at call time.
+No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh stage` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS` and `STAGE_SETTLE_SECONDS` take overrides at call time.
 
 `config.sh` does not set the maximum output height. The encoder's `-H` flag does (default 1080), so `media.sh` always uses 1080; call `media_encode.sh` directly to change it.
 
@@ -240,16 +240,16 @@ The label scripts do not source `config.sh`. They locate their own inputs and ou
 
 ## Concurrency lock
 
-`media_encode.sh`, `media_rename.sh`, `media_ingest.sh`, `media_release.sh`, `media_archive.sh` and `media_promote.sh` each take their own exclusive, non-blocking `flock`, once the directory they work from is ready: `media_encode.sh` creates `OUTPUT_DIR` first, and the others resolve the target's canonical path. A dry run of `media_rename.sh`, `media_ingest.sh`, `media_release.sh`, `media_archive.sh` or `media_promote.sh` takes no lock and writes no log. A second run against the same directory, from any invocation path (`media.sh`, or a script called directly), exits immediately with an error instead of racing. The lock releases automatically when the process exits, including on Ctrl-C.
+`media_encode.sh`, `media_rename.sh`, `media_ingest.sh`, `media_release.sh`, `media_stage.sh` and `media_prod.sh` each take their own exclusive, non-blocking `flock`, once the directory they work from is ready: `media_encode.sh` creates `OUTPUT_DIR` first, and the others resolve the target's canonical path. A dry run of `media_rename.sh`, `media_ingest.sh`, `media_release.sh`, `media_stage.sh` or `media_prod.sh` takes no lock and writes no log. A second run against the same directory, from any invocation path (`media.sh`, or a script called directly), exits immediately with an error instead of racing. The lock releases automatically when the process exits, including on Ctrl-C.
 
 No script's lock (or logs) live inside the directory being processed — each routes through an operational directory instead:
 - `media_encode.sh` locks `OUTPUT_DIR/.media.lock` and logs to `OUTPUT_DIR/Logs`, since `OUTPUT_DIR` is a working/encoding area, not a curated library.
 - `media_rename.sh` takes an `-O DIR` flag (operational directory) for the same purpose: `media.sh rename` passes `-O "$DOWNLOADS_BASE"`, so its lock (`DOWNLOADS_BASE/.locks/<hash-of-target>.lock`) and logs (`DOWNLOADS_BASE/Logs`) stay out of the actual rename target. Since `media_rename.sh` can also run standalone against any target, `-O` defaults to the script's own directory when omitted.
 - `media_ingest.sh` and `media_release.sh` take the same `-O DIR` flag with the same default. `media.sh ingest` passes `-O "$DOWNLOADS_BASE"` and `media.sh release` passes `-O "$OUTPUT_DIR"`. `media_ingest.sh` locks `DOWNLOADS_BASE/.locks/ingest_<hash-of-source>.lock`, named apart from `media_rename.sh`'s `<hash>.lock` for the same directory because it runs `media_rename.sh` as a child. `media_release.sh` locks `OUTPUT_DIR/.locks/release_<hash-of-input>.lock`. Neither takes `media_encode.sh`'s lock, since `media_encode.sh` lists its input files once at the start.
-- `media_archive.sh` takes `-O DIR` with the same meaning; `media.sh archive` passes `-O "$OUTPUT_DIR"`. It locks `OUTPUT_DIR/.locks/archive_<hash-of-source>.lock`. It does not take `media_encode.sh`'s lock: `media_encode.sh -M` copies into the directory `media_archive.sh` reads, and the settle window keeps `media_archive.sh` off a file still being written.
-- `media_promote.sh` takes `-O DIR` with the same meaning; `media.sh promote` passes `-O "$OUTPUT_DIR"`. It locks `OUTPUT_DIR/.locks/promote_<hash-of-archive-dir>.lock`. It does not take `media_archive.sh`'s lock: `media_archive.sh` renames a file to its final name only after verifying the copy, and `media_promote.sh` skips hidden names.
+- `media_stage.sh` takes `-O DIR` with the same meaning; `media.sh stage` passes `-O "$OUTPUT_DIR"`. It locks `OUTPUT_DIR/.locks/stage_<hash-of-source>.lock`. It does not take `media_encode.sh`'s lock: `media_encode.sh -M` copies into the directory `media_stage.sh` reads, and the settle window keeps `media_stage.sh` off a file still being written.
+- `media_prod.sh` takes `-O DIR` with the same meaning; `media.sh prod` passes `-O "$OUTPUT_DIR"`. It locks `OUTPUT_DIR/.locks/prod_<hash-of-stage-dir>.lock`. It does not take `media_stage.sh`'s lock: `media_stage.sh` renames a file to its final name only after verifying the copy, and `media_prod.sh` skips hidden names.
 
-`config.sh` and `media.sh` contain no locking logic — they're path/flag plumbing only. `media_encode.sh`, `media_rename.sh`, `media_ingest.sh`, `media_release.sh`, `media_archive.sh` and `media_promote.sh` can be run standalone, without going through `media.sh`, and are still protected.
+`config.sh` and `media.sh` contain no locking logic — they're path/flag plumbing only. `media_encode.sh`, `media_rename.sh`, `media_ingest.sh`, `media_release.sh`, `media_stage.sh` and `media_prod.sh` can be run standalone, without going through `media.sh`, and are still protected.
 
 The label scripts keep their lock files in `scripts/` instead, and remove them when a run ends:
 - `plex_labels.sh` takes `.plex_labels.lock` when it runs all three stages, so only one pipeline runs at a time.
@@ -263,8 +263,8 @@ The label scripts keep their lock files in `scripts/` instead, and remove them w
 | Script | Shown |
 |---|---|
 | `media_ingest.sh` | A spinner for the rename preview, the rename and each entry's classification (`[n/N]`) |
-| `media_archive.sh` | A spinner while listing a category, copying and comparing each file (`[n/N]`) and removing emptied folders; the copy time ends each `MOVED:` line |
-| `media_promote.sh` | A spinner while listing a category and removing emptied folders |
+| `media_stage.sh` | A spinner while listing a category, copying and comparing each file (`[n/N]`) and removing emptied folders; the copy time ends each `MOVED:` line |
+| `media_prod.sh` | A spinner while listing a category and removing emptied folders |
 | `media_release.sh` | A spinner for a move that takes more than a second |
 | `media_encode.sh` | A spinner for the encode, the subtitle extraction and the copy to the archive |
 | `plex_sync_folders.py`, `plex_get_labels.py`, `plex_apply_labels.py` | One status line with a counter and the elapsed time, kept below the log lines; each logs `Runtime:` last (`plex_labels_common.py`) |
@@ -391,7 +391,7 @@ Moves finished downloads from the completed-downloads directory into Plex naming
 - **Rename.** `media_rename.sh -x` runs with no input attached. A subtitle-deletion prompt reads nothing, which `media_rename.sh` treats as "no", so the file stays and the run reports it. Any non-zero exit stops the run before the move.
 - **Tidy.** `purge_entry` runs for an entry only after the classifier has chosen its category. It moves to `OPDIR/Trash/<date_time>/`, keeping their path under the source, the disposable files and each subtitle in a folder that holds no video (the encoder reads a subtitle only beside its video, by the video's name). A file of any other kind is never touched, and an entry the classifier holds or defers keeps all its files. Folders the moves empty are removed. A dry run lists the disposable files and does not judge subtitles, which the rename has not moved yet. The summary counts them as `Tidied`. The Trash is never emptied by a script.
 - **Classify.** `media_classify.py` is called once per entry that holds a video (by `video_exts.sh`), after the rename, so it reads the Plex names. It prints a category and a reason and exits 0 for a choice, 2 when it needs a person, 3 when a lookup could not complete. Exit 2 lists the entry in the review file; exit 3 leaves the entry in the source without a review line, and while an entry is deferred the run records no state, so the next run retries it even when another entry needs a person. Any other exit, or a category not in `media_categories.sh`, is a failure.
-- **Move.** Each classified entry moves whole to `$UNENCODED_DIR/<Category>/` with `mv -nT`. An entry with no video stays and is reported as held. A folder whose name already exists in the category folder is merged into it at file level, like the archive and promote stages: each file moves to the same relative path, nothing is overwritten, and the folders emptied by the moves are removed. A file whose name already exists there stays in the source with its folder and is reported as a collision, with the size comparison in the message and a line in `Ingest_review.txt`; the entry then counts as a collision, not as moved, and the next run merges what is left once the collision is resolved. A file with the name of an existing entry, or a folder and a file sharing a name, stays and is reported as a collision. The summary counts a fully merged folder under both `Moved` and `Merged`. An entry that vanishes between the listing and the move is a failure.
+- **Move.** Each classified entry moves whole to `$UNENCODED_DIR/<Category>/` with `mv -nT`. An entry with no video stays and is reported as held. A folder whose name already exists in the category folder is merged into it at file level, like the stage and prod steps: each file moves to the same relative path, nothing is overwritten, and the folders emptied by the moves are removed. A file whose name already exists there stays in the source with its folder and is reported as a collision, with the size comparison in the message and a line in `Ingest_review.txt`; the entry then counts as a collision, not as moved, and the next run merges what is left once the collision is resolved. A file with the name of an existing entry, or a folder and a file sharing a name, stays and is reported as a collision. The summary counts a fully merged folder under both `Moved` and `Merged`. An entry that vanishes between the listing and the move is a failure.
 
 A real run writes three files under `OPDIR/Logs`, and the tidied files go to `OPDIR/Trash`: `Ingest.log` (one line per move, hold, collision and failure), `Ingest_review.txt` (what needs a person, rewritten only when its content changes and removed when nothing needs review) and `Ingest_state` (the exit code and a hash of the source and holding directories after a non-zero run). A run that finds both directories exactly as the last non-zero run left them repeats that exit code at once, with no wait, rename or log line; renaming a file, or adding or removing a name in either directory, starts the run over.
 
@@ -430,9 +430,9 @@ Moves entries from the holding directory to the encoder's input directory. It ta
 
 Exit codes: `1` when a move fails or the lock is held; skipped and unmatched items do not change the status. It is safe while an encode runs, because `media_encode.sh` lists its input files once at the start, so a released entry waits for the next encode. It refuses to run as root and needs `media_progress.sh` beside it.
 
-## `media_archive.sh`
+## `media_stage.sh`
 
-Moves encoded files from the local archive directory to the NAS archive directory. It takes `-m <mount_point> <source_dir> <nas_archive_dir>`; `media.sh archive` passes `$NAS_MOUNT`, `$ARCHIVE_DIR` and `$NAS_ARCHIVE_DIR`. Options: `-n` (dry run), `-w SECONDS` (settle window, default 60, `0` skips the check), `-s` (verify by size only) and `-O DIR` (operational directory).
+Moves encoded files from the local encoded directory to the NAS staging directory. It takes `-m <mount_point> <source_dir> <nas_stage_dir>`; `media.sh stage` passes `$NAS_MOUNT`, `$ARCHIVE_DIR` and `$NAS_STAGE_DIR`. Options: `-n` (dry run), `-w SECONDS` (settle window, default 60, `0` skips the check), `-s` (verify by size only) and `-O DIR` (operational directory).
 
 - **Categories.** Each top-level directory of the source is a category and must already exist on the NAS; the script never creates one. Files under it keep their relative path and merge into the show and movie folders already there, at file level. A top-level entry that is not a category folder on the NAS (a loose file, or a title folder not yet placed in a category) stays in the source and is reported. `media_encode.sh -r` mirrors the `$INPUT_DIR` layout into `$ARCHIVE_DIR`, and `media_release.sh` keeps each entry's category folder, so an entry reaches `$ARCHIVE_DIR` under the category `media_ingest.sh` chose.
 - **Mount check.** `-m` must be a mount point and the NAS directory must lie under it, or the run ends with exit 1 before any work, so an unmounted share is never mistaken for an empty one.
@@ -440,22 +440,22 @@ Moves encoded files from the local archive directory to the NAS archive director
 - **Move.** Per file: copy to a hidden `.<name>.tmp` beside the destination, compare size and contents (`cmp`; size only with `-s`), confirm the source's size and modification time did not change during the copy, rename into place with `mv -n`, then delete the source. A failed step removes the partial copy and keeps the source. Folders emptied by the moves are removed, innermost first; the category folders stay.
 - **Collisions.** A destination that already exists is never overwritten. The source stays and is reported as a collision, with the size comparison in the message.
 
-A real run writes `OPDIR/Logs/Archive_<date>_<time>.txt`. Exit codes: `0` nothing to do, files still waiting, or every file moved; `1` a failed copy, verification or delete, a held lock, an unmounted share or bad usage; `2` a collision, or a top-level entry that is not a category folder on the NAS. It refuses to run as root and needs bash 4.0+, `flock`, `mountpoint`, `sha256sum`, `realpath` and `cmp`, and `media_progress.sh` beside it.
+A real run writes `OPDIR/Logs/Stage_<date>_<time>.txt`. Exit codes: `0` nothing to do, files still waiting, or every file moved; `1` a failed copy, verification or delete, a held lock, an unmounted share or bad usage; `2` a collision, or a top-level entry that is not a category folder on the NAS. It refuses to run as root and needs bash 4.0+, `flock`, `mountpoint`, `sha256sum`, `realpath` and `cmp`, and `media_progress.sh` beside it.
 
 Known limitation: a writer that stalls for longer than the settle window leaves a partial file that looks finished. The size and modification-time recheck catches a file that grows during the copy, not one that has stopped growing short of its full size.
 
 Known limitation: a file whose name the share rejects fails the copy, stays in the source, and is reported again by every run. The mount options decide which names are rejected (`mapposix` and `mapchars` in `mount.cifs(8)`, passed with `nas_setup_mount.sh -o`); the default translates none of the reserved characters.
 
-## `media_promote.sh`
+## `media_prod.sh`
 
-Moves finished files from the NAS archive directory into the library folders beside it. It takes `-m <mount_point> <nas_archive_dir> <nas_library_dir>`; `media.sh promote` passes `$NAS_MOUNT`, `$NAS_ARCHIVE_DIR` and `$NAS_LIBRARY_DIR`. Options: `-n` (dry run) and `-O DIR` (operational directory).
+Moves finished files from the NAS staging directory into the library folders beside it. It takes `-m <mount_point> <nas_stage_dir> <nas_library_dir>`; `media.sh prod` passes `$NAS_MOUNT`, `$NAS_STAGE_DIR` and `$NAS_LIBRARY_DIR`. Options: `-n` (dry run) and `-O DIR` (operational directory).
 
-- **Categories.** Each top-level directory of the archive is a category and must already exist in the library; the script never creates one. Files under it keep their relative path and merge into the show and movie folders already there, at file level. A top-level entry that is not a category folder in the library (a loose file, or a title folder not yet placed in a category) stays in the archive and is reported.
+- **Categories.** Each top-level directory of the staging directory is a category and must already exist in the library; the script never creates one. Files under it keep their relative path and merge into the show and movie folders already there, at file level. A top-level entry that is not a category folder in the library (a loose file, or a title folder not yet placed in a category) stays in the staging directory and is reported.
 - **Mount and filesystem checks.** `-m` must be a mount point, and both directories must lie under it and on one filesystem, or the run ends with exit 1 before any work. A move between filesystems copies the file, which would show a partly written file in the library.
-- **Move.** Per file: `mv -n` into the library, which is a rename inside one mount and not a copy. Names starting with a dot are skipped, which includes the `.<name>.tmp` files `media_archive.sh` is still writing. Folders emptied by the moves are removed; the category folders stay.
+- **Move.** Per file: `mv -n` into the library, which is a rename inside one mount and not a copy. Names starting with a dot are skipped, which includes the `.<name>.tmp` files `media_stage.sh` is still writing. Folders emptied by the moves are removed; the category folders stay.
 - **Collisions.** A destination that already exists is never overwritten. The source stays and is reported as a collision, with the size comparison in the message.
 
-A real run writes `OPDIR/Logs/Promote_<date>_<time>.txt`. Exit codes: `0` nothing to do or every file moved; `1` a failed move, a held lock, an unmounted share, directories on different filesystems or bad usage; `2` a collision, or a top-level entry that is not a category folder in the library. It refuses to run as root and needs bash 4.0+, `flock`, `mountpoint`, `sha256sum`, `realpath` and `stat`, and `media_progress.sh` beside it.
+A real run writes `OPDIR/Logs/Prod_<date>_<time>.txt`. Exit codes: `0` nothing to do or every file moved; `1` a failed move, a held lock, an unmounted share, directories on different filesystems or bad usage; `2` a collision, or a top-level entry that is not a category folder in the library. It refuses to run as root and needs bash 4.0+, `flock`, `mountpoint`, `sha256sum`, `realpath` and `stat`, and `media_progress.sh` beside it.
 
 Known limitation: the rename is atomic only if the NAS performs it as one operation. This is unconfirmed for the share in use.
 
@@ -573,11 +573,11 @@ Without `PLEX_LIBRARY` or `--library` every show and movie library on the server
 
 ### Logs and exit codes
 
-Logs go to `plex/logs/` (the `logs` directory beside `scripts/`): `plex_get_labels.log`, `plex_apply_labels.log`. Each stage ends its log with a `Runtime:` line. Exit codes for stages 1 and 2: `0` complete, `1` aborted (outage, bad credentials, repeated failures, bad input), `2` complete but some lookups failed or rows went unmatched. A re-run retries only the failed lookups. `media_encode.sh` and `media_rename.sh` exit `0` when no file failed and `1` when any did, and `media_encode.sh` also exits `1` with "No video files found." when its input holds none; skipped and unmatched files do not change the status, except with `media_rename.sh -x`, which then exits `2`. `media_ingest.sh`, `media_release.sh`, `media_archive.sh` and `media_promote.sh` exit as described in their sections.
+Logs go to `plex/logs/` (the `logs` directory beside `scripts/`): `plex_get_labels.log`, `plex_apply_labels.log`. Each stage ends its log with a `Runtime:` line. Exit codes for stages 1 and 2: `0` complete, `1` aborted (outage, bad credentials, repeated failures, bad input), `2` complete but some lookups failed or rows went unmatched. A re-run retries only the failed lookups. `media_encode.sh` and `media_rename.sh` exit `0` when no file failed and `1` when any did, and `media_encode.sh` also exits `1` with "No video files found." when its input holds none; skipped and unmatched files do not change the status, except with `media_rename.sh -x`, which then exits `2`. `media_ingest.sh`, `media_release.sh`, `media_stage.sh` and `media_prod.sh` exit as described in their sections.
 
 ### Flag conventions
 
-`-n` (or `--dry-run` on the Python tools and `plex_labels.sh`) is a dry run everywhere, and `-f` (or `--force`) is a force flag, except in `media_encode.sh`, where `-f` selects the output container and `-F` selects flat output; in `media_rename.sh` and `nas_setup_mount.sh` `-f` forces and `-F` (renamer) restricts the run to files. `media_encode.sh -o DIR` is the output directory and `media_rename.sh -O DIR` the operational directory; `media_ingest.sh` and `media_release.sh` take `-O DIR` with the same meaning. `media_rename.sh -x` is the attention exit and `-E NAME` leaves one top-level entry untouched (repeatable; `media_ingest.sh` passes it for assessed-out entries). `media_release.sh -S` and `-D` name the holding and input directories and `-a` releases everything. `nas_setup_mount.sh -o` is extra mount options, as in `mount -o`. `media_archive.sh -m` and `media_promote.sh -m` are the NAS mount point they require, `-w` its settle window and `-s` size-only verification.
+`-n` (or `--dry-run` on the Python tools and `plex_labels.sh`) is a dry run everywhere, and `-f` (or `--force`) is a force flag, except in `media_encode.sh`, where `-f` selects the output container and `-F` selects flat output; in `media_rename.sh` and `nas_setup_mount.sh` `-f` forces and `-F` (renamer) restricts the run to files. `media_encode.sh -o DIR` is the output directory and `media_rename.sh -O DIR` the operational directory; `media_ingest.sh` and `media_release.sh` take `-O DIR` with the same meaning. `media_rename.sh -x` is the attention exit and `-E NAME` leaves one top-level entry untouched (repeatable; `media_ingest.sh` passes it for assessed-out entries). `media_release.sh -S` and `-D` name the holding and input directories and `-a` releases everything. `nas_setup_mount.sh -o` is extra mount options, as in `mount -o`. `media_stage.sh -m` and `media_prod.sh -m` are the NAS mount point they require, `-w` its settle window and `-s` size-only verification.
 
 ### Known limitations
 
