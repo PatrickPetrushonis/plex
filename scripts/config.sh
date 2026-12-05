@@ -10,8 +10,8 @@
 # The directories below derive from the three base variables; a direct override is ignored.
 #
 # shellcheck disable=SC2034
-# File-wide: INPUT_DIR, UNENCODED_DIR, DOWNLOADS_INPUT_DIR, NAS_STAGE_DIR,
-# NAS_LIBRARY_DIR, STAGE_SETTLE_SECONDS and ENCODER_ARGS are
+# File-wide: INPUT_DIR, UNENCODED_DIR, MAGNETS_DIR, DOWNLOADS_INPUT_DIR,
+# NAS_STAGE_DIR, NAS_LIBRARY_DIR, STAGE_SETTLE_SECONDS and ENCODER_ARGS are
 # written here and read by media.sh; shellcheck cannot see across that boundary standalone.
 
 : "${VIDEOS_BASE:=$HOME/Videos}"
@@ -26,6 +26,8 @@ OUTPUT_DIR="$VIDEOS_BASE/output"
 ARCHIVE_DIR="$VIDEOS_BASE/encoded"
 BACKUP_DIR="$VIDEOS_BASE/backup"
 UNENCODED_DIR="$VIDEOS_BASE/unencoded"
+# Magnet files, <Category>/<Name>.md, that media_inventory.py compares with the media.
+MAGNETS_DIR="$VIDEOS_BASE/#magnets"
 
 DOWNLOADS_INPUT_DIR="$DOWNLOADS_BASE/Complete"
 

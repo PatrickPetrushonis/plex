@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # video_exts.sh: Defines VIDEO_EXTS, the pipe-delimited video file extensions
-# every plex script scans for (media_encode.sh, media_rename.sh, subtitle_scan_types.sh).
+# every plex script scans for (media_encode.sh, media_rename.sh, subtitle_scan_types.sh,
+# and media_inventory.py, which media.sh gives the list in the environment).
 # Source, don't run directly.
 #
 # Adding an extension: add it here; no consumer needs to change.

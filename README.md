@@ -15,11 +15,12 @@ plex/
 ├── logs/                           Label pipeline logs (created on first run; not committed)
 └── scripts/
     ├── config.sh                   Paths and encoder settings, sourced by media.sh
-    ├── media.sh                    Run a stage: `media.sh encode|rename|ingest|release|stage|prod [-n]`; -n previews it (nothing is written, renamed or moved); prints [DRY RUN] or [LIVE] first
+    ├── media.sh                    Run a stage: `media.sh encode|rename|ingest|release|stage|prod|inventory [-n]`; -n previews it (nothing is written, renamed or moved); prints [DRY RUN] or [LIVE] first
     ├── media_ingest.sh             Unattended stage from the completed-downloads directory to the holding directory: rename preview, real rename only when the preview is clean, then move (called by media.sh; can also be run standalone)
     ├── media_categories.sh         Shared: the eight category folders the holding and input directories are sorted into (read by media_ingest.sh and media_release.sh)
     ├── media_classify.py           Chooses a category folder for one ingested entry: series or movie, animation or live action, short, series movie (called by media_ingest.sh)
     ├── media_release.sh            Moves held entries from the holding directory to the encoder's input directory (called by media.sh; can also be run standalone)
+    ├── media_inventory.py          Compares the media on disk with the saved magnet links: media with links, media without, links without media; read-only (called by media.sh; needs the arguments it passes)
     ├── media_stage.sh              Moves encoded files from the local encoded directory to the NAS staging directory, category by category, with copy verification (called by media.sh; can also be run standalone)
     ├── media_progress.sh           Shared: the spinner, elapsed time and runtime helpers (sourced by the media scripts and `plex_labels.sh`)
     ├── media_prod.sh               Moves finished files from the NAS staging directory into the library category folders beside it, by rename inside the share (called by media.sh; can also be run standalone)
@@ -35,7 +36,7 @@ plex/
     ├── subtitle_scan_types.sh      Standalone, read-only inventory of embedded subtitle codecs across a directory - no wrapper, no config.sh dependency
     ├── lang_table.sh               Shared language-code loader (bash side)
     ├── lang_table.tsv              Canonical language data (single source of truth)
-    ├── video_exts.sh               Shared: the video file extensions the encoder, renamer and scanner scan for
+    ├── video_exts.sh               Shared: the video file extensions the encoder, renamer, scanner and inventory scan for
     ├── probe_streams.py            Shared: ffprobe stream reader for media_encode.sh (video, audio, subtitle lines) and subtitle_scan_types.sh (subtitle classes)
     ├── plex_labels.sh              Label pipeline entry point: all three stages in order, or one stage (sync, get, apply)
     ├── plex_sync_folders.py        Label stage 1: create/update data/plex_folders.csv from the Plex library
@@ -207,6 +208,16 @@ source ~/.config/plex_env               # once per shell, unless ~/.profile sour
 
 See [Plex labels](#plex-labels-age-and-target) for the rules, the inputs and each stage on its own.
 
+### 8. Compare the media with the saved magnet links (optional, read-only)
+
+```bash
+cd scripts
+./media.sh inventory        # summary and every review section; the full report goes to $OUTPUT_DIR/Logs
+./media.sh inventory -v     # also lists the media that has a link
+```
+
+Compares the titles in the NAS library, `$UNENCODED_DIR`, `$INPUT_DIR` and `$ARCHIVE_DIR` with the magnet files in `$MAGNETS_DIR` (`<Category>/<Name>.md`, mirroring the library's `<Category>/<Title>`). It reports the media that has a link, the media with no link (reassess the link) and the links with no media (review). A magnet file can cover a movie, a franchise, a series or a season. See [`media_inventory.py`](#media_inventorypy).
+
 ---
 
 ## `config.sh`
@@ -215,12 +226,13 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 
 | Variable | Default | Passed to |
 |---|---|---|
-| `VIDEOS_BASE` | `$HOME/Videos` | Base for the five video-library directory variables below |
+| `VIDEOS_BASE` | `$HOME/Videos` | Base for the six video-library directory variables below |
 | `INPUT_DIR` | `$VIDEOS_BASE/input` | `media_encode.sh` positional arg |
 | `OUTPUT_DIR` | `$VIDEOS_BASE/output` | `media_encode.sh` `-o` (via `ENCODER_ARGS`) |
 | `ARCHIVE_DIR` | `$VIDEOS_BASE/encoded` | `media_encode.sh` `-M` (via `ENCODER_ARGS`); `media_stage.sh` source directory (positional arg) |
 | `BACKUP_DIR` | `$VIDEOS_BASE/backup` | `media_encode.sh` `-A` (via `ENCODER_ARGS`) |
 | `UNENCODED_DIR` | `$VIDEOS_BASE/unencoded` | `media_ingest.sh` holding directory (positional arg); `media_release.sh` `-S` |
+| `MAGNETS_DIR` | `$VIDEOS_BASE/#magnets` | `media_inventory.py` `-m` (the magnet files, `<Category>/<Name>.md`) |
 | `CRF` | `20` | `media_encode.sh` `-c` (via `ENCODER_ARGS`) |
 | `PRESET` | `slow` | `media_encode.sh` `-p` (via `ENCODER_ARGS`) |
 | `TUNE` | empty | `media_encode.sh` `-T` (via `ENCODER_ARGS`, only when set) |
@@ -248,6 +260,7 @@ No script's lock (or logs) live inside the directory being processed — each ro
 - `media_ingest.sh` and `media_release.sh` take the same `-O DIR` flag with the same default. `media.sh ingest` passes `-O "$DOWNLOADS_BASE"` and `media.sh release` passes `-O "$OUTPUT_DIR"`. `media_ingest.sh` locks `DOWNLOADS_BASE/.locks/ingest_<hash-of-source>.lock`, named apart from `media_rename.sh`'s `<hash>.lock` for the same directory because it runs `media_rename.sh` as a child. `media_release.sh` locks `OUTPUT_DIR/.locks/release_<hash-of-input>.lock`. Neither takes `media_encode.sh`'s lock, since `media_encode.sh` lists its input files once at the start.
 - `media_stage.sh` takes `-O DIR` with the same meaning; `media.sh stage` passes `-O "$OUTPUT_DIR"`. It locks `OUTPUT_DIR/.locks/stage_<hash-of-source>.lock`. It does not take `media_encode.sh`'s lock: `media_encode.sh -M` copies into the directory `media_stage.sh` reads, and the settle window keeps `media_stage.sh` off a file still being written.
 - `media_prod.sh` takes `-O DIR` with the same meaning; `media.sh prod` passes `-O "$OUTPUT_DIR"`. It locks `OUTPUT_DIR/.locks/prod_<hash-of-stage-dir>.lock`. It does not take `media_stage.sh`'s lock: `media_stage.sh` renames a file to its final name only after verifying the copy, and `media_prod.sh` skips hidden names.
+- `media_inventory.py` takes `-O DIR` and writes its report to `DIR/Logs`; `media.sh inventory` passes `-O "$OUTPUT_DIR"`. It reads the media and the magnet files and takes no lock.
 
 `config.sh` and `media.sh` contain no locking logic — they're path/flag plumbing only. `media_encode.sh`, `media_rename.sh`, `media_ingest.sh`, `media_release.sh`, `media_stage.sh` and `media_prod.sh` can be run standalone, without going through `media.sh`, and are still protected.
 
@@ -458,6 +471,32 @@ Moves finished files from the NAS staging directory into the library folders bes
 A real run writes `OPDIR/Logs/Prod_<date>_<time>.txt`. Exit codes: `0` nothing to do or every file moved; `1` a failed move, a held lock, an unmounted share, directories on different filesystems or bad usage; `2` a collision, or a top-level entry that is not a category folder in the library. It refuses to run as root and needs bash 4.0+, `flock`, `mountpoint`, `sha256sum`, `realpath` and `stat`, and `media_progress.sh` beside it.
 
 Known limitation: the rename is atomic only if the NAS performs it as one operation. This is unconfirmed for the share in use.
+
+## `media_inventory.py`
+
+Compares the media on disk with the saved magnet links. It takes `-m <magnets_dir> -O <opdir>`, at least one root as `-r <dir>` (a local root) or `-N <dir>` (a root on a mounted share), and `VIDEO_EXTS` in the environment. `media.sh inventory` supplies all of them from `config.sh` and `video_exts.sh`, so the script holds no paths of its own. Options after `inventory` go to the script: `-t RATIO`, `-v` and more `-r` roots.
+
+Every root and the magnets directory share one layout: `<Category>/<Entry>` in a root, `<Category>/<Name>.md` in the magnets directory. An entry is a movie or series folder or a loose video file; a magnet file holds one or more `magnet:?` links. Titles are compared by a normalized name: case, accents, punctuation, a trailing `(YYYY)`, `{...}` and `[...]` groups, `&` versus `and`, the number words one to twenty versus digits and a leading `the`, `a` or `an` do not matter, and `+` reads as `plus`. Names that start with `.`, `#` or `@` are skipped, so `#archive`, `#staging` and `@eaDir` never count.
+
+Report sections:
+
+- **have.** The title's name matches a magnet file that holds a link, or a link of a magnet file already paired with another title names it too (listed with `shared link`). The terminal omits this section unless `-v` is set; the report file always holds it.
+- **missing.** No magnet file matches: reassess the link.
+- **franchise.** No exact match, but a magnet file with no title of its own covers the title: review. A link name (`dn=`) in the same category covers a title when it starts with the title's name, or contains it and the title has at least three words. A magnet file whose name starts the title's name and whose link name holds a collection word (`collection`, `trilogy`, `saga` and similar) covers it too.
+- **near.** No exact match, but a magnet file name is similar (ratio of at least `-t`, default 0.85): review.
+- **category.** The same name exists as a magnet file in another category: review.
+- **orphan.** A magnet file no title matches: review.
+- **no link.** A magnet file that holds no `magnet:?` link; it matches nothing.
+- **duplicate.** Two magnet files in one category normalize to the same name.
+
+- **Mount check.** A `-N` root must be a mount point holding at least one category folder, or the run ends with exit 1 before any work, so an unmounted share is never reported as an empty library. `media.sh inventory` passes `$NAS_MOUNT` and requires `$NAS_LIBRARY_DIR` to equal it.
+- **Read-only.** The script reads the roots and the magnets directory and writes one file. It takes no lock and has no dry run, so `media.sh inventory` refuses `-n`; two runs at once write two reports. It refuses to run as root.
+
+A run writes `OPDIR/Logs/Media_inventory_<date>_<time>.txt`; a name already taken gets a `-2`, `-3`, ... suffix and no report is overwritten. Exit codes: `0` no review item; `1` a missing option or `VIDEO_EXTS`, a missing or unmounted root, an empty share or a failed write; `2` at least one missing, franchise, near, category, orphan, no link or duplicate item, or a path that could not be read.
+
+Known limitation: a series folder counts as having a link when any magnet file matches its name, so a magnet file that covers only some of its seasons is not detected.
+
+Known limitation: the near-name ratio (0.85), the three-word minimum for a title found inside a link name and the collection words are chosen values, not measured against the library.
 
 ## Subtitle tag stripping (`subtitle_strip_tags.py`)
 

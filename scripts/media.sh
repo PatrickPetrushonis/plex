@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # media.sh: Runs a pipeline stage with the settings in config.sh.
 #
-# Usage: ./media.sh <encode|rename|ingest|release|stage|prod> [-n] [release options and items]
+# Usage: ./media.sh <encode|rename|ingest|release|stage|prod|inventory> [-n] [release and inventory options and items]
 #   encode   Runs media_encode.sh on $INPUT_DIR.
 #   rename   Runs media_rename.sh on $DOWNLOADS_INPUT_DIR, renaming the files into Plex naming.
 #   ingest   Runs media_ingest.sh: previews the rename of $DOWNLOADS_INPUT_DIR,
@@ -20,6 +20,13 @@
 #            category folders of $NAS_LIBRARY_DIR with a rename inside the share. Needs the
 #            share mounted at $NAS_MOUNT. Exits 2 when a file collides or a top-level entry
 #            is not a category folder in the library.
+#   inventory  Runs media_inventory.py: compares the media in the NAS library,
+#            $UNENCODED_DIR, $INPUT_DIR and $ARCHIVE_DIR with the magnet files in
+#            $MAGNETS_DIR and writes a report to $OUTPUT_DIR/Logs: media with links, media
+#            without links, links without media. It only reads, so -n is refused.
+#            Everything after "inventory" goes to media_inventory.py: -t RATIO, -v, and
+#            more -r roots. Needs the share mounted at $NAS_MOUNT, and
+#            $NAS_LIBRARY_DIR equal to $NAS_MOUNT.
 #   -n      Dry run: preview only, writes nothing and renames nothing. Run this first.
 #   -h       Show this help
 #
@@ -32,6 +39,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 # shellcheck source=./config.sh
 source ./config.sh
+# shellcheck source=./video_exts.sh
+source ./video_exts.sh
 PLEX_ENV_FILE="${PLEX_ENV_FILE:-$HOME/.config/plex_env}"
 if [[ -f "$PLEX_ENV_FILE" ]]; then
     # shellcheck source=/dev/null
@@ -50,9 +59,10 @@ MODE="LIVE"
 END_OF_OPTIONS=0
 while (( $# )); do
     arg="$1"; shift
-    # After "release", every argument except -n and -h belongs to media_release.sh:
-    # an item name is never read as a command, and "--" ends option parsing.
-    if [[ "$COMMAND" == "release" ]]; then
+    # After "release" or "inventory", every argument except -n and -h belongs to that
+    # command's script: an item name is never read as a command, and "--" ends option
+    # parsing.
+    if [[ "$COMMAND" == "release" || "$COMMAND" == "inventory" ]]; then
         if (( END_OF_OPTIONS )); then
             PASS_ARGS+=("$arg")
             continue
@@ -68,15 +78,19 @@ while (( $# )); do
     case "$arg" in
         -n) DRY_ARGS=(-n); MODE="DRY RUN" ;;
         -h|--help) usage ;;
-        encode|rename|ingest|release|stage|prod)
+        encode|rename|ingest|release|stage|prod|inventory)
             [[ -z "$COMMAND" ]] || { echo "ERROR: more than one command: $COMMAND, $arg" >&2; exit 1; }
             COMMAND="$arg" ;;
         *) echo "ERROR: unknown argument: $arg" >&2
-           echo "Usage: $0 <encode|rename|ingest|release|stage|prod> [-n]" >&2
+           echo "Usage: $0 <encode|rename|ingest|release|stage|prod|inventory> [-n]" >&2
            exit 1 ;;
     esac
 done
-[[ -n "$COMMAND" ]] || { echo "Usage: $0 <encode|rename|ingest|release|stage|prod> [-n]" >&2; exit 1; }
+[[ -n "$COMMAND" ]] || { echo "Usage: $0 <encode|rename|ingest|release|stage|prod|inventory> [-n]" >&2; exit 1; }
+if [[ "$COMMAND" == "inventory" && "$MODE" == "DRY RUN" ]]; then
+    echo "ERROR: inventory only reads and writes a report; it has no -n." >&2
+    exit 1
+fi
 
 echo "[$MODE] media.sh $COMMAND"
 
@@ -109,5 +123,17 @@ case "$COMMAND" in
         # -O puts prod logs beside the stage logs in $OUTPUT_DIR/Logs.
         ./media_prod.sh ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} -m "$NAS_MOUNT" \
             -O "$OUTPUT_DIR" "$NAS_STAGE_DIR" "$NAS_LIBRARY_DIR"
+        ;;
+    inventory)
+        # The script reads the whole share, and -N checks that $NAS_MOUNT is a mounted,
+        # non-empty share, so an unmounted library is never reported as all missing.
+        [[ "$NAS_LIBRARY_DIR" == "$NAS_MOUNT" ]] || {
+            echo "ERROR: inventory reads the whole share; NAS_LIBRARY_DIR must equal NAS_MOUNT." >&2
+            exit 1
+        }
+        # -O puts the report in $OUTPUT_DIR/Logs beside the stage and prod logs.
+        VIDEO_EXTS="$VIDEO_EXTS" ./media_inventory.py -m "$MAGNETS_DIR" -O "$OUTPUT_DIR" \
+            -N "$NAS_MOUNT" -r "$UNENCODED_DIR" -r "$INPUT_DIR" -r "$ARCHIVE_DIR" \
+            ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
         ;;
 esac
