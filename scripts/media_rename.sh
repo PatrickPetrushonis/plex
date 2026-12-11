@@ -232,6 +232,11 @@
 #   nearest folder with videos holds several, the subtitle is NO MATCH. With
 #   -F these subtitles are handled as before.
 #
+#   Subtitles in a subtitle folder: a subtitle in a folder with no video, inside
+#   a folder named Subs, Sub, Subtitle or Subtitles, moves to the folder beside
+#   that one with the same name when it directly holds exactly one video. Any
+#   other subtitle that stays in a folder with no video is NO MATCH.
+#
 #   Unsupported subtitles: only the languages in SUPPORTED_SUB_LANGS ("en")
 #   are kept. A subtitle whose language is recognized (lang_table.tsv) and not
 #   supported is deleted, not renamed: one carrying a dot tag
@@ -952,6 +957,25 @@ find_companion_video() {
     return 0
 }
 
+# Finds the folder a subtitle belongs in when its own folder sits inside a
+# subtitle container: DIR has no video, its parent is named Subs, Sub, Subtitle
+# or Subtitles (any case), and the folder beside that parent with DIR's name
+# directly holds exactly one video. Sets SIBLING_DIR to that folder, or "" when
+# any condition fails. Always returns 0. Argument: the subtitle's directory.
+find_subtitle_sibling() {
+    local dir="$1" container base candidate
+    SIBLING_DIR=""
+    (( $(count_videos_in "$dir") == 0 )) || return 0
+    container="$(dirname -- "$dir")"
+    base="${dir##*/}"
+    [[ "${container##*/}" =~ ^([Ss][Uu][Bb][Ss]?|[Ss][Uu][Bb][Tt][Ii][Tt][Ll][Ee][Ss]?)$ ]] || return 0
+    candidate="$(dirname -- "$container")/$base"
+    if [[ -d "$candidate" ]] && (( $(count_videos_in "$candidate") == 1 )); then
+        SIBLING_DIR="$candidate"
+    fi
+    return 0
+}
+
 # Returns 0 when NAME (a subtitle name without extension, junk stripped) is
 # only a language: "English", "2 English" or "English.forced", the language
 # being in lang_table.tsv. Sets TRACK_WORD (the language word), TRACK_LANG (its
@@ -1359,10 +1383,25 @@ while IFS= read -r -d '' FILE_PATH; do
         RESTRUCTURED=1
     else
         NEW_FILE_PATH="${FILE_DIR}/${NEW_FILE_NAME}"
+        if (( IS_SUBTITLE && RENAME_DIRS )); then
+            find_subtitle_sibling "$FILE_DIR"
+            if [[ -n "$SIBLING_DIR" ]]; then
+                NEW_FILE_PATH="${SIBLING_DIR}/${NEW_FILE_NAME}"
+                queue_prune "$FILE_DIR" "$TARGET_DIR"
+            fi
+        fi
     fi
 
     if [[ "$FILE_PATH" == "$NEW_FILE_PATH" ]]; then
-        (( IS_SUBTITLE )) || FINAL_VIDEO_PATH["$FILE_PATH"]="$NEW_FILE_PATH"
+        if (( IS_SUBTITLE )); then
+            # A subtitle that stays where it is must sit beside a video: the
+            # encoder reads a sidecar only by its video's name, in its folder.
+            if (( $(count_videos_in "$FILE_DIR") == 0 )); then
+                report_no_match "subtitle is in a folder with no video and names no language to attach it by; left in place" "${FILE_DIR##*/}/$FILE_NAME"
+            fi
+        else
+            FINAL_VIDEO_PATH["$FILE_PATH"]="$NEW_FILE_PATH"
+        fi
         continue
     fi
 

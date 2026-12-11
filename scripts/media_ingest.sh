@@ -33,7 +33,9 @@
 #      retries it. Classification also holds a movie whose TMDB runtime and
 #      file duration disagree.
 #   5. Tidy and move: an entry that was classified first loses its disposable
-#      files and the subtitles in folders with no video. They are moved to
+#      files and the subtitles in folders with no video that no video of the
+#      entry names. A subtitle that has a video but is not beside it stays, is
+#      reported and makes the run exit 2. They are moved to
 #      OPDIR/Trash/<date_time>/, never deleted, and a file of any other kind is
 #      never touched. Folders this empties are removed. A dry run lists the
 #      disposable files and does not judge subtitles, which the rename has not
@@ -470,6 +472,7 @@ DISPOSABLE_EXTS="nfo|txt|sfv|url|md5|sha1|diz|jpg|jpeg|png|gif|webp"
 # safe to list on its own.
 DISPOSABLE_NAMES="rarbg_do_not_mirror.exe"
 PURGED=0
+STRAY_SUBTITLES=0
 
 # Returns 0 when the file name is on the disposable list (DISPOSABLE_EXTS,
 # DISPOSABLE_NAMES), compared in lower case. Argument: file base name.
@@ -548,12 +551,46 @@ list_ready_entries() {
     done < <(list_entries)
 }
 
+# Returns 0 when a video under ENTRY has the subtitle's name, ignoring case and a
+# trailing language tag (".en", ".en.cc", ".eng.forced"): the subtitle has a video
+# to belong to, wherever its folder is. Arguments: entry path, subtitle base name.
+subtitle_has_video() {
+    local entry="$1" stem="${2%.*}" bare video vstem
+    bare="$stem"
+    case "${bare,,}" in *.cc|*.sdh|*.forced) bare="${bare%.*}" ;; esac
+    if [[ "$bare" =~ ^(.+)\.[A-Za-z]{2,3}$ ]]; then
+        bare="${BASH_REMATCH[1]}"
+    fi
+    stem="${stem,,}"; bare="${bare,,}"
+    while IFS= read -r -d '' video; do
+        vstem="${video##*/}"
+        vstem="${vstem%.*}"
+        vstem="${vstem,,}"
+        [[ "$vstem" == "$stem" || "$vstem" == "$bare" ]] && return 0
+    done < <(find "$entry" -type f -regextype posix-extended -iregex ".*\.(${VIDEO_EXTS})$" -print0)
+    return 1
+}
+
+# Reports a subtitle that has a video in its entry but sits in a folder with no
+# video, where the encoder never reads it: prints, logs and adds it to the review
+# text. The file stays in its entry and moves with it. Counts STRAY_SUBTITLES.
+# Argument: file path.
+report_stray_subtitle() {
+    local rel="${1#"$SOURCE_DIR"/}"
+    echo "NEEDS A DECISION (subtitle not beside its video; moves with its entry): $rel"
+    log "STRAY SUBTITLE (not beside its video): $1"
+    add_review "NEEDS A DECISION (subtitle not beside its video; moves with its entry): $rel. Move it beside the video as <video name>.<language>[.cc].<ext>, or delete it."
+    STRAY_SUBTITLES=$(( STRAY_SUBTITLES + 1 ))
+}
+
 # Moves the files of one classified entry that the encoder never reads to
 # TRASH_DIR/TRASH_STAMP/, keeping their path under the source directory, then
 # removes the folders that leaves empty. A file is unused when it is on the
-# disposable list, or when it is a subtitle in a folder that holds no video: the
-# encoder reads a subtitle only beside its video, by the video's name. Every
-# other file is left alone, so what the assessment did not expect is never lost.
+# disposable list, or when it is a subtitle in a folder that holds no video and
+# no video of the entry carries its name: the encoder reads a subtitle only beside
+# its video, by the video's name. A subtitle that does have a video but sits
+# elsewhere is reported (report_stray_subtitle) and stays in its entry. Every other
+# file is left alone, so what the assessment did not expect is never lost.
 # In a dry run nothing is moved and subtitles are not judged, because the rename
 # has not yet moved them. Counts PURGED (in a dry run, the files that would be
 # moved) and FAILED. Argument: entry path.
@@ -570,7 +607,11 @@ purge_entry() {
         elif [[ -n "$ext" && "$ext" =~ ^(${SIDECAR_SUB_EXTS})$ ]]; then
             dir="${file%/*}"
             if (( ! DRY_RUN )) && [[ -z "$(find "$dir" -maxdepth 1 -type f -regextype posix-extended -iregex ".*\.(${VIDEO_EXTS})$" -print -quit)" ]]; then
-                unused=1
+                if subtitle_has_video "$entry" "$base"; then
+                    report_stray_subtitle "$file"
+                else
+                    unused=1
+                fi
             fi
         elif is_disposable "$base"; then
             unused=1
@@ -866,6 +907,7 @@ echo " Ingest complete"
 echo "  Moved:      $PROMOTED"
 echo "  Assessed:   $ASSESS_HELD_COUNT  (files the pipeline does not handle, or no video stream; left untouched in $SOURCE_DIR)"
 echo "  Tidied:     $PURGED  (files the encoder never reads, moved to $TRASH_DIR/$TRASH_STAMP from classified entries)"
+echo "  Stray subs: $STRAY_SUBTITLES  (a subtitle with a video in its entry but not beside it; moves with its entry, see the review file)"
 echo "  Held:       $HELD  (no video file inside; left in $SOURCE_DIR)"
 echo "  Unplaced:   $UNCLASSIFIED  (no category chosen; left in $SOURCE_DIR, see the review file)"
 echo "  Deferred:   $DEFERRED_LOOKUP  (a lookup could not complete; the next run retries)"
@@ -874,7 +916,7 @@ echo "  Collisions: $COLLIDED  (a file already exists in its category folder, or
 echo "  Failed:     $FAILED"
 echo "  Runtime:    $(format_runtime "$SECONDS")"
 echo "------------------------------------------"
-log "Ingest complete: Moved=$PROMOTED Held=$HELD Unplaced=$UNCLASSIFIED Deferred=$DEFERRED_LOOKUP Collisions=$COLLIDED Assessed=$ASSESS_HELD_COUNT Tidied=$PURGED Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
+log "Ingest complete: Moved=$PROMOTED Held=$HELD Unplaced=$UNCLASSIFIED Deferred=$DEFERRED_LOOKUP Collisions=$COLLIDED Assessed=$ASSESS_HELD_COUNT Tidied=$PURGED StraySubtitles=$STRAY_SUBTITLES Failed=$FAILED Runtime=$(format_runtime "$SECONDS")"
 echo "Log saved to: $LOG_FILE"
 FINAL_RC=0
 if (( FAILED > 0 )); then
