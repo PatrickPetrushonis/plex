@@ -876,12 +876,17 @@ parse_episode_name() {
 #                          not recognized; "" otherwise
 # and a fourth, SUB_LANG_CODE: the 2-letter code of a recognized language,
 # also set when its modifier is unrecognized, "" otherwise.
+# A fifth, SUB_MOD_ONLY, is ".cc", ".sdh" or ".forced" when the name ends in
+# that modifier with no language before it and is not itself a language name
+# ("English.forced" keeps its form); SUB_TAG_STRIPPED_NAME is then the name
+# without it, SUB_LANG_TAG stays "", and the caller picks the language.
 extract_sub_lang_tag() {
     local name="$1"
     SUB_LANG_CODE=""
     SUB_LANG_TAG=""
     SUB_TAG_STRIPPED_NAME="$name"
     SUB_TAG_UNRECOGNIZED=""
+    SUB_MOD_ONLY=""
 
     if [[ "$name" =~ ^(.*)\.([A-Za-z]{2,3})\.([A-Za-z]+)$ ]]; then
         local base="${BASH_REMATCH[1]}" raw_lang="${BASH_REMATCH[2]}" raw_mod="${BASH_REMATCH[3]}"
@@ -899,6 +904,25 @@ extract_sub_lang_tag() {
         fi
         # Neither segment recognized as lang+modifier - fall through and
         # try the lang-only pattern below.
+    fi
+
+    # A modifier with no language ("Name.cc", "Name.sdh", "Name.forced"): the
+    # name is stripped of it and SUB_MOD_ONLY carries it, so the language can
+    # be judged from the text. A word that is also a language code stays a
+    # language, and a name that is only a language ("English.forced") is left
+    # for the language-name rules.
+    if [[ "$name" =~ ^(.*)\.([A-Za-z]+)$ ]]; then
+        local mod_base="${BASH_REMATCH[1]}" mod_word="${BASH_REMATCH[2]}" norm_only
+        norm_only="$(normalize_modifier "$mod_word")"
+        if [[ -n "$norm_only" && -z "$(normalize_lang "$mod_word")" ]]; then
+            if [[ "$mod_base" =~ ^([0-9]{1,2}[\ ._-]+)?([A-Za-z]+)$ && -n "$(normalize_lang "${BASH_REMATCH[2]}")" ]]; then
+                :
+            else
+                SUB_MOD_ONLY=".${norm_only}"
+                SUB_TAG_STRIPPED_NAME="$mod_base"
+                return
+            fi
+        fi
     fi
 
     if [[ "$name" =~ ^(.*)\.([A-Za-z]{2,3})$ ]]; then

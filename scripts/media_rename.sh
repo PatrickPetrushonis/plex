@@ -237,13 +237,18 @@
 #   that one with the same name when it directly holds exactly one video. Any
 #   other subtitle that stays in a folder with no video is NO MATCH.
 #
-#   Untagged subtitles: an .srt that names no language, and that is the only
-#   .srt in its folder whose name starts with its own name, is tagged ".en"
-#   when its text is English (infer_sub_tag): the share of the words "the" and
-#   "you" in its dialogue reaches ENGLISH_MIN_PERCENT. A file with fewer than
-#   50 words, with a lower share, or sharing its name with another .srt keeps
-#   no tag. A tag from the name, from the track ranking or from the deferred
-#   pass is never replaced. The text never decides ".cc", ".sdh" or ".forced".
+#   Untagged subtitles: an .srt that names no language, and that no other .srt
+#   in its folder competes with (one whose name starts with its own and carries
+#   no dot tag), is tagged ".en" when its text is English (infer_sub_tag): the
+#   share of the words "the" and "you" in its dialogue reaches
+#   ENGLISH_MIN_PERCENT. A name that carries only a modifier ("Name.cc.srt",
+#   "Name.sdh.srt", "Name.forced.srt") keeps it after the language: ".en.cc".
+#   A file with fewer than 50 words, with a lower share, or with a competing
+#   .srt gets no language tag, and a modifier-only name keeps its modifier. A
+#   tag from the name, from the track ranking or from the deferred pass is never
+#   replaced. The text never decides ".cc", ".sdh" or ".forced". A subtitle that
+#   an inferred tag alone would rename inside a folder with no video is NO
+#   MATCH.
 #
 #   Unsupported subtitles: only the languages in SUPPORTED_SUB_LANGS ("en")
 #   are kept. A subtitle whose language is recognized (lang_table.tsv) and not
@@ -995,28 +1000,34 @@ find_subtitle_sibling() {
 }
 
 # Sets INFERRED_TAG for an untagged .srt: ".en" when its text is English, ""
-# otherwise. Judged only when no other .srt in the folder has a name starting
-# with this file's own name, because two tracks for one video cannot be told
-# apart (plain, forced) by one file's text. The share is counted over the words
-# outside tags and brackets; a file with fewer than 50 words gives "", and so
-# does a name ending in cc, sdh, forced, hi or default. Always returns 0.
-# Argument: the subtitle's path.
+# otherwise. SUB_MOD_ONLY (".cc", ".sdh", ".forced" or "") is the modifier the
+# name carries without a language; it is left out when names are compared and
+# is not part of INFERRED_TAG. Judged only when no other .srt in the folder has
+# a name starting with this file's own name and no dot tag (".en", ".fr",
+# ".forced"), because two untagged tracks for one video cannot be told apart
+# (plain, forced) by one file's text. The share is counted over the words
+# outside tags and brackets; a file with fewer than 50 words gives "". Always
+# returns 0. Argument: the subtitle's path.
 infer_sub_tag() {
-    local file="$1" dir base p pct n=0
+    local file="$1" dir own base p rest pct others=0
     local -a srts
     INFERRED_TAG=""
     dir="$(dirname -- "$file")"
-    base="$(basename -- "$file")"
-    base="${base%.*}"
-    # A trailing modifier word with no language ("Name.forced") is a tag the
-    # name already carries; adding ".en" would hide it.
-    [[ "${base,,}" =~ [._\ -](cc|sdh|forced|hi|default)$ ]] && return 0
+    own="$(basename -- "$file")"
+    base="${own%.*}"
+    [[ -z "${SUB_MOD_ONLY:-}" ]] || base="${base:0:${#base}-${#SUB_MOD_ONLY}}"
     mapfile -d '' srts < <(list_ext_files "srt" "$dir" 1)
     for p in ${srts[@]+"${srts[@]}"}; do
         p="${p##*/}"
-        [[ "${p,,}" == "${base,,}"* ]] && n=$(( n + 1 ))
+        [[ "$p" == "$own" ]] && continue
+        p="${p%.*}"
+        [[ "${p,,}" == "${base,,}"* ]] || continue
+        rest="${p:${#base}}"
+        [[ "${rest,,}" =~ ^(\.([a-z]{2,3}|forced|default))+$ ]] && continue
+        [[ -z "$rest" && -n "${SUB_MOD_ONLY:-}" ]] && continue
+        others=$(( others + 1 ))
     done
-    (( n == 1 )) || return 0
+    (( others == 0 )) || return 0
     pct="$(LC_ALL=C awk -v list="$ENGLISH_STOPWORDS" '
         BEGIN { n = split(list, w, " "); for (i = 1; i <= n; i++) stop[w[i]] = 1 }
         /-->/ { next }
@@ -1194,7 +1205,7 @@ while IFS= read -r -d '' FILE_PATH; do
 
     # Reset per-iteration state so a stale value from a previous iteration
     # can never leak into this one's decisions.
-    IS_EPISODE=0; IS_EXTRA=0; EP_YEAR=""; EXTRA_NAME=""
+    IS_EPISODE=0; IS_EXTRA=0; EP_YEAR=""; EXTRA_NAME=""; INFERRED_TAG=""; SUB_MOD_ONLY=""
     OWN_OK=0; DIR_OK=0; MOVIE_OK=0; USED_PARENT_FALLBACK=0; AMBIGUOUS_PARENT=0; UNSUPPORTED_EP=0
     ITEM_OK=0
 
@@ -1391,9 +1402,11 @@ while IFS= read -r -d '' FILE_PATH; do
     fi
     # A subtitle that names no language takes one from its text. A tag already
     # present, from its name or from the track ranking, is never replaced.
-    if (( IS_SUBTITLE )) && [[ -z "$SUB_LANG_TAG" && "$FILE_EXT_LOWER" == "srt" ]]; then
-        infer_sub_tag "$FILE_PATH"
-        SUB_LANG_TAG="$INFERRED_TAG"
+    if (( IS_SUBTITLE )) && [[ -z "$SUB_LANG_TAG" ]]; then
+        if [[ "$FILE_EXT_LOWER" == "srt" ]]; then
+            infer_sub_tag "$FILE_PATH"
+        fi
+        SUB_LANG_TAG="${INFERRED_TAG}${SUB_MOD_ONLY:-}"
     fi
     NEW_FILE_NAME="${CLEAN_PLEX_NAME}${SUB_LANG_TAG}.${FILE_EXT_LOWER}"
 
@@ -1457,6 +1470,14 @@ while IFS= read -r -d '' FILE_PATH; do
         fi
     fi
 
+    # A subtitle whose only change is an inferred tag, and that stays in a
+    # folder with no video, is as unattached as one left alone.
+    if (( IS_SUBTITLE )) && [[ -n "${INFERRED_TAG:-}" ]] \
+        && [[ "$FILE_PATH" == "${NEW_FILE_PATH/%"${INFERRED_TAG}${SUB_MOD_ONLY:-}.${FILE_EXT_LOWER}"/"${SUB_MOD_ONLY:-}.${FILE_EXT_LOWER}"}" ]] \
+        && (( $(count_videos_in "$FILE_DIR") == 0 )); then
+        report_no_match "subtitle is in a folder with no video and names no language to attach it by; left in place" "${FILE_DIR##*/}/$FILE_NAME"
+        continue
+    fi
     if [[ "$FILE_PATH" == "$NEW_FILE_PATH" ]]; then
         if (( IS_SUBTITLE )); then
             # A subtitle that stays where it is must sit beside a video: the
