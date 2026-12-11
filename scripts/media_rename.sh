@@ -237,6 +237,14 @@
 #   that one with the same name when it directly holds exactly one video. Any
 #   other subtitle that stays in a folder with no video is NO MATCH.
 #
+#   Untagged subtitles: an .srt that names no language, and that is the only
+#   .srt in its folder whose name starts with its own name, is tagged ".en"
+#   when its text is English (infer_sub_tag): the share of the words "the" and
+#   "you" in its dialogue reaches ENGLISH_MIN_PERCENT. A file with fewer than
+#   50 words, with a lower share, or sharing its name with another .srt keeps
+#   no tag. A tag from the name, from the track ranking or from the deferred
+#   pass is never replaced. The text never decides ".cc", ".sdh" or ".forced".
+#
 #   Unsupported subtitles: only the languages in SUPPORTED_SUB_LANGS ("en")
 #   are kept. A subtitle whose language is recognized (lang_table.tsv) and not
 #   supported is deleted, not renamed: one carrying a dot tag
@@ -440,6 +448,16 @@ ALL_EXTS="${VIDEO_EXTS}|${SUB_EXTS}"
 # lang_table.tsv. A subtitle in any other recognized language is deleted. To
 # keep another language, add its code here (SUPPORTED_SUB_LANGS="en fr").
 SUPPORTED_SUB_LANGS="en"
+
+# A subtitle that names no language is tagged ".en" from its text
+# (infer_sub_tag) when the share of ENGLISH_STOPWORDS among its dialogue words
+# reaches ENGLISH_MIN_PERCENT. "the" and "you" make up about 7.1% of the
+# SUBTLEX-US subtitle corpus (counts from github.com/words/subtlex-word-frequencies,
+# corpus size from Brysbaert and New 2009, Behavior Research Methods 41(4)).
+# The cutoff is a choice, set below half of that figure, and is not measured on
+# this library.
+ENGLISH_STOPWORDS="the you"
+ENGLISH_MIN_PERCENT=3
 
 
 # Counters
@@ -976,6 +994,47 @@ find_subtitle_sibling() {
     return 0
 }
 
+# Sets INFERRED_TAG for an untagged .srt: ".en" when its text is English, ""
+# otherwise. Judged only when no other .srt in the folder has a name starting
+# with this file's own name, because two tracks for one video cannot be told
+# apart (plain, forced) by one file's text. The share is counted over the words
+# outside tags and brackets; a file with fewer than 50 words gives "", and so
+# does a name ending in cc, sdh, forced, hi or default. Always returns 0.
+# Argument: the subtitle's path.
+infer_sub_tag() {
+    local file="$1" dir base p pct n=0
+    local -a srts
+    INFERRED_TAG=""
+    dir="$(dirname -- "$file")"
+    base="$(basename -- "$file")"
+    base="${base%.*}"
+    # A trailing modifier word with no language ("Name.forced") is a tag the
+    # name already carries; adding ".en" would hide it.
+    [[ "${base,,}" =~ [._\ -](cc|sdh|forced|hi|default)$ ]] && return 0
+    mapfile -d '' srts < <(list_ext_files "srt" "$dir" 1)
+    for p in ${srts[@]+"${srts[@]}"}; do
+        p="${p##*/}"
+        [[ "${p,,}" == "${base,,}"* ]] && n=$(( n + 1 ))
+    done
+    (( n == 1 )) || return 0
+    pct="$(LC_ALL=C awk -v list="$ENGLISH_STOPWORDS" '
+        BEGIN { n = split(list, w, " "); for (i = 1; i <= n; i++) stop[w[i]] = 1 }
+        /-->/ { next }
+        /^[0-9]+\r?$/ { next }
+        {
+            gsub(/<[^>]*>/, " ")
+            gsub(/\[[^]]*\]|\([^)]*\)/, " ")
+            $0 = tolower($0)
+            gsub(/[^a-z\047 ]/, " ")
+            for (i = 1; i <= NF; i++) { total++; if ($i in stop) hit++ }
+        }
+        END { if (total >= 50) printf "%d\n", 100 * hit / total; else print -1 }
+    ' "$file")"
+    [[ "$pct" =~ ^-?[0-9]+$ ]] || return 0
+    (( pct >= ENGLISH_MIN_PERCENT )) && INFERRED_TAG=".en"
+    return 0
+}
+
 # Returns 0 when NAME (a subtitle name without extension, junk stripped) is
 # only a language: "English", "2 English" or "English.forced", the language
 # being in lang_table.tsv. Sets TRACK_WORD (the language word), TRACK_LANG (its
@@ -1329,6 +1388,12 @@ while IFS= read -r -d '' FILE_PATH; do
         CLEAN_PLEX_NAME="$EXTRA_NAME"
     else
         CLEAN_PLEX_NAME="$(build_movie_name "$FINAL_TITLE" "$FINAL_YEAR" "$FINAL_EDITION")"
+    fi
+    # A subtitle that names no language takes one from its text. A tag already
+    # present, from its name or from the track ranking, is never replaced.
+    if (( IS_SUBTITLE )) && [[ -z "$SUB_LANG_TAG" && "$FILE_EXT_LOWER" == "srt" ]]; then
+        infer_sub_tag "$FILE_PATH"
+        SUB_LANG_TAG="$INFERRED_TAG"
     fi
     NEW_FILE_NAME="${CLEAN_PLEX_NAME}${SUB_LANG_TAG}.${FILE_EXT_LOWER}"
 
