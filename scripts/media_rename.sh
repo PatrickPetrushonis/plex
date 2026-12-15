@@ -229,7 +229,9 @@
 #   and moved beside it, in a pass after the file pass; of two tracks of one
 #   language the one with more marked lines is ".cc" (see Track-numbered
 #   subtitles). If that video was not renamed (collision or no match), or the
-#   nearest folder with videos holds several, the subtitle is NO MATCH. With
+#   nearest folder with videos holds several, the subtitle is NO MATCH. A
+#   modifier in parentheses or brackets ("English(SDH)", "English [CC]") reads
+#   as ".cc" (".forced" for forced), and a dot modifier is read in any case. With
 #   -F these subtitles are handled as before.
 #
 #   Subtitles in a subtitle folder: a subtitle in a folder with no video, inside
@@ -1046,6 +1048,27 @@ infer_sub_tag() {
     return 0
 }
 
+# Sets BRACKET_MOD_NAME to NAME with a trailing parenthesized or bracketed
+# modifier on a language name ("English(SDH)", "2 English [CC]", "English (forced)")
+# rewritten in the dot form subtitle_is_language_name reads: sdh, cc and hi
+# become ".cc" and forced stays ".forced". Any other name is returned unchanged.
+# Always returns 0. Argument: the name without extension, junk stripped.
+bracket_modifier_to_dot() {
+    local name="$1" word mod candidate
+    local re='^(.*[^[:space:]._-])[[:space:]._-]*[[(][[:space:]]*([A-Za-z]+)[[:space:]]*[])]$'
+    BRACKET_MOD_NAME="$name"
+    [[ "$name" =~ $re ]] || return 0
+    candidate="${BASH_REMATCH[1]}"
+    word="${BASH_REMATCH[2],,}"
+    case "$word" in
+        sdh|cc|hi) mod="cc" ;;
+        forced) mod="forced" ;;
+        *) return 0 ;;
+    esac
+    subtitle_is_language_name "${candidate}.${mod}" && BRACKET_MOD_NAME="${candidate}.${mod}"
+    return 0
+}
+
 # Returns 0 when NAME (a subtitle name without extension, junk stripped) is
 # only a language: "English", "2 English" or "English.forced", the language
 # being in lang_table.tsv. Sets TRACK_WORD (the language word), TRACK_LANG (its
@@ -1053,7 +1076,7 @@ infer_sub_tag() {
 # else ""). Returns 1 and sets all three empty otherwise.
 subtitle_is_language_name() {
     TRACK_WORD=""; TRACK_LANG=""; TRACK_MOD=""
-    [[ "$1" =~ ^([0-9]{1,2}[\ ._-]+)?([A-Za-z]+)(\.(cc|sdh|forced))?$ ]] || return 1
+    [[ "$1" =~ ^([0-9]{1,2}[\ ._-]+)?([A-Za-z]+)(\.([Cc][Cc]|[Ss][Dd][Hh]|[Ff][Oo][Rr][Cc][Ee][Dd]))?$ ]] || return 1
     TRACK_LANG="$(normalize_lang "${BASH_REMATCH[2]}")"
     [[ -n "$TRACK_LANG" ]] || return 1
     TRACK_WORD="${BASH_REMATCH[2]}"
@@ -1248,6 +1271,12 @@ while IFS= read -r -d '' FILE_PATH; do
     # episode.
     normalize_episode_token "$WORKING_NAME_STRIPPED"
     WORKING_NAME_STRIPPED="$EPISODE_TOKEN_NAME"
+    # A modifier in parentheses or brackets after a language name is read like the
+    # dot form ("English(SDH)" as "English.cc").
+    if (( IS_SUBTITLE )) && [[ -z "$SUB_LANG_TAG" ]]; then
+        bracket_modifier_to_dot "$WORKING_NAME_STRIPPED"
+        WORKING_NAME_STRIPPED="$BRACKET_MOD_NAME"
+    fi
     # A subtitle named only by an unsupported language ("3 Arabic", "French") is
     # deleted when the language word has three or more letters; a two-letter
     # name ("no", "it") is too often an ordinary word, so it is left as it is.
