@@ -237,6 +237,7 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `PRESET` | `slow` | `media_encode.sh` `-p` (via `ENCODER_ARGS`) |
 | `TUNE` | empty | `media_encode.sh` `-T` (via `ENCODER_ARGS`, only when set) |
 | `MAX_COPY_KBPS` | `8000` | `media_encode.sh` `-K` (via `ENCODER_ARGS`) |
+| `MAX_OUTPUT_GB` | `10` | `media_encode.sh` `-X` (via `ENCODER_ARGS`); `0` for no limit |
 | `DOWNLOADS_BASE` | `$HOME/Downloads` | `media_rename.sh` and `media_ingest.sh` `-O` (lock/log location only, not the target) |
 | `DOWNLOADS_INPUT_DIR` | `$DOWNLOADS_BASE/Complete` | `media_rename.sh` and `media_ingest.sh` positional arg (the actual target) |
 | `NAS_MOUNT` | `/mnt/nas/plexmedia` | `media_stage.sh` `-m` (the share's mount point) |
@@ -244,7 +245,7 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `NAS_LIBRARY_DIR` | `$NAS_MOUNT` | `media_prod.sh` positional arg (the destination) |
 | `STAGE_SETTLE_SECONDS` | `60` | `media_stage.sh` `-w` |
 
-No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh stage` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS` and `STAGE_SETTLE_SECONDS` take overrides at call time.
+No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh stage` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS`, `MAX_OUTPUT_GB` and `STAGE_SETTLE_SECONDS` take overrides at call time.
 
 `config.sh` does not set the maximum output height. The encoder's `-H` flag does (default 1080), so `media.sh` always uses 1080; call `media_encode.sh` directly to change it.
 
@@ -298,7 +299,7 @@ Both `lang_table.sh` and `lang_table.tsv` resolve their own file locations relat
 
 ## `media_encode.sh`
 
-The core encoder is documented in full detail — every flag, the audio/subtitle decision logic, sidecar handling, and logging format — in its own header comment (`-h`). The ffmpeg argument builders for video, audio and embedded subtitle tracks are in `media_encode_args.sh`; the file handling, sidecars, verification, archiving and locking are in `media_encode.sh`. It can be run directly (bypassing `config.sh`; it still takes its own lock) for one-off jobs outside the standard `VIDEOS_BASE` layout. Run directly, its defaults are CRF 18, preset `slow` and output to `encoded` beside the script; `media.sh` sets CRF 20 and preset `slow` through `config.sh`. It requires an ffmpeg build with the `zscale` and `tonemap` filters and exits before any work if either is missing.
+The core encoder is documented in full detail — every flag, the audio/subtitle decision logic, sidecar handling, and logging format — in its own header comment (`-h`). The ffmpeg argument builders for video, audio and embedded subtitle tracks are in `media_encode_args.sh`; the file handling, sidecars, verification, archiving and locking are in `media_encode.sh`. It can be run directly (bypassing `config.sh`; it still takes its own lock) for one-off jobs outside the standard `VIDEOS_BASE` layout. Run directly, its defaults are CRF 18, preset `slow` and output to `encoded` beside the script; `media.sh` sets CRF 20, preset `slow` and a 10 GB size limit through `config.sh`; run directly there is no size limit. It requires an ffmpeg build with the `zscale` and `tonemap` filters and exits before any work if either is missing.
 
 ### Video decisions
 
@@ -332,6 +333,17 @@ Every encoded file's video stream is probed while it is still the `.tmp` file. A
 4. **Tone-mapping, rather than retagging, makes the tags true.** Tags describe pixels. If the pixels are PQ-coded and the tags say BT.709, a player displays them as SDR and the picture is flat or dim. The tone-map converts the pixels to BT.709 before libx264 sees them, so the explicit bt709 tags describe the actual content.
 
 The conversion filter chain lives in one constant, `SDR_TONEMAP_CHAIN`, near the top of the script. It uses `hable` tone-mapping with `npl=100`, and was run on a synthetic PQ clip, where it produced bt709 tags; it has not been tuned on real footage, and changing it changes only the look of converted sources.
+
+### Output size limit
+
+`MAX_OUTPUT_GB` (the encoder's `-X`) caps each output video file at that many decimal GB (1 GB = 1,000,000,000 bytes). `config.sh` sets 10; the encoder run directly sets 0, which is no limit. The method depends on the source's size:
+
+- **Source at or under the limit:** encoded as the table above says (stream copy or CRF).
+- **Source over the limit** (all parts of a merged set together): the video is never copied. It is encoded in two passes at a fixed average bitrate (x264 `-b:v`, with `-pass 1` writing the statistics and `-pass 2` encoding), and CRF is not used. The bitrate is `(limit × 0.95 − audio) ÷ duration`; the 5% (`SIZE_MARGIN_PCT` in the script) is the reserve for subtitles and container overhead, which are not measured.
+- **Audio** counts at each copied stream's bitrate, the larger of ffprobe's `bit_rate` and the Matroska `BPS` tag, and at `-b` for each stream encoded to aac. A copied stream with neither value stops the file with an error; run with `-X 0`, or leave that codec out of `-a` so the stream is encoded at `-b`.
+- **Check:** each encoded file is measured while it is still the `.tmp` file. One over the limit is deleted, logged as `FAILED (output N bytes over the G GB limit)` and never reaches `OUTPUT_DIR`, so `-M` and `-A` do not act on it. This applies to a source under the limit too. Sidecar subtitle files are not counted.
+
+Two-pass runs the decode, scale and tone-map chain twice, so a file over the limit takes longer than a CRF encode. A dry run prints both ffmpeg commands. The log's `SIZE LIMIT:` line records the computed video bitrate. Where an x264 two-pass encode lands against its target is not guaranteed; the check above is what holds the limit.
 
 ### Known limitations
 

@@ -10,6 +10,10 @@
 #   -T TUNE         x264 tune, passed to ffmpeg as -tune, e.g. animation or film (default: none)
 #   -K KBPS         Copy h264 video only when the file's overall bitrate is at most KBPS kb/s;
 #                   a higher bitrate is re-encoded. 0 always copies (default: 8000)
+#   -X GB           Size limit for each output video file in decimal GB (1 GB = 1,000,000,000
+#                   bytes); 0 for none (default: 0). A source larger than the limit is encoded in
+#                   two passes at a video bitrate computed from the limit; an output over the
+#                   limit is rejected (see Notes)
 #   -b BITRATE      Audio fallback encode bitrate (default: 192k)
 #   -H HEIGHT       Max output height in px; taller sources are scaled down (default: 1080)
 #   -f FORMAT       Output container: mkv or mp4 (default: mkv)
@@ -58,6 +62,15 @@
 #   * Each encoded file's subtitle stream count is probed against the number of
 #     streams the encoder emitted before it is moved to its final path; a
 #     mismatch rejects the output, so -M and -A never act on it
+#   * Size limit (-X): when the source (every part of a merged set) is larger than the limit,
+#     the video is never copied: it is encoded in two passes (x264 average bitrate) at
+#     (limit x (100 - SIZE_MARGIN_PCT)% - audio) / duration. Audio is counted at each copied
+#     stream's bitrate (the larger of its bit_rate and its BPS tag; a copied stream with
+#     neither stops the file, and -X 0 lifts the limit) and at -b for each stream encoded to
+#     aac. The margin (5%) is the reserve for subtitles and container overhead, which are
+#     not measured. A source at or under the limit is encoded as usual. Every encoded video
+#     file is measured before it is promoted; one over the limit is rejected, so -M and -A
+#     never act on it. Sidecar subtitle files are not counted
 #   * Audio streams are copied if their codec is in the copy list; otherwise -> aac
 #   * Subtitles: only target languages included; Signs & Songs tracks excluded
 #   * Embedded subtitles: one track per language and type (standard, CC, forced); the
@@ -157,6 +170,9 @@ CRF=18
 PRESET="slow"
 TUNE=""
 MAX_COPY_KBPS=8000
+MAX_OUTPUT_GB=0       # -X: 0 means no size limit
+MAX_OUTPUT_BYTES=0    # MAX_OUTPUT_GB in bytes, set in validate_params
+SIZE_MARGIN_PCT=5     # share of the limit left for subtitles and container overhead
 AUDIO_BITRATE="192k"
 MAX_HEIGHT=1080
 OUT_FORMAT="mkv"
@@ -204,13 +220,14 @@ usage() {
 }
 
 # -- Arg parsing -------------------------------------------------------------------
-while getopts ":o:c:p:T:K:b:H:f:l:a:e:L:M:A:S:d:P:rFJnsh" opt; do
+while getopts ":o:c:p:T:K:X:b:H:f:l:a:e:L:M:A:S:d:P:rFJnsh" opt; do
     case $opt in
         o) OUTPUT_DIR="$OPTARG" ;;
         c) CRF="$OPTARG" ;;
         p) PRESET="$OPTARG" ;;
         T) TUNE="$OPTARG" ;;
         K) MAX_COPY_KBPS="$OPTARG" ;;
+        X) MAX_OUTPUT_GB="$OPTARG" ;;
         b) AUDIO_BITRATE="$OPTARG" ;;
         H) MAX_HEIGHT="$OPTARG" ;;
         f) OUT_FORMAT="$OPTARG" ;;
@@ -282,6 +299,11 @@ validate_params() {
         (( errors++ )) || true
     fi
 
+    if ! [[ "$MAX_OUTPUT_GB" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "ERROR: Size limit (-X) must be a non-negative number of GB (got: $MAX_OUTPUT_GB)" >&2
+        (( errors++ )) || true
+    fi
+
     if ! [[ "$DISK_WARN_BYTES" =~ ^[0-9]+$ ]]; then
         echo "ERROR: Disk threshold (-d) must be a positive integer in bytes (got: $DISK_WARN_BYTES)" >&2
         (( errors++ )) || true
@@ -295,6 +317,7 @@ validate_params() {
     done
 
     [[ $errors -eq 0 ]] || exit 1
+    MAX_OUTPUT_BYTES="$(awk -v g="$MAX_OUTPUT_GB" 'BEGIN { printf "%.0f\n", g * 1000000000 }')"
 }
 
 validate_params
@@ -479,6 +502,9 @@ print_summary() {
 CURRENT_TMP=""
 CURRENT_STDERR_CAPTURE=""
 CURRENT_FFMPEG_PID=""
+# The ffmpeg arguments of pass 1 of a size-limited encode; empty when the file is encoded in
+# one pass. Set by process_file(), read by execute_encode().
+CAP_PASS1_ARGS=()
 # Sidecar .tmp files of the encode in progress (-S sidecar); the signal handler
 # and discard_encode_artifacts() remove them.
 declare -a CURRENT_SIDECAR_TMPS=()
@@ -1539,6 +1565,27 @@ execute_encode() {
     fi
     CURRENT_STDERR_CAPTURE="$STDERR_CAPTURE"
 
+    if (( ${#CAP_PASS1_ARGS[@]} > 0 )); then
+        echo " Running ffmpeg pass 1 of 2 (size limit ${MAX_OUTPUT_GB} GB)..."
+        ffmpeg -y -hide_banner -loglevel warning -nostats \
+                "${CAP_PASS1_ARGS[@]}" 2> "$STDERR_CAPTURE" &
+        local PASS1_PID=$!
+        CURRENT_FFMPEG_PID=$PASS1_PID
+        spin_until_exit "$PASS1_PID"
+        wait "$PASS1_PID"
+        local PASS1_RC=$?
+        CURRENT_FFMPEG_PID=""
+        if [[ $PASS1_RC -ne 0 ]]; then
+            [[ -s "$STDERR_CAPTURE" ]] && cat "$STDERR_CAPTURE" >&2
+            echo " ERROR: ffmpeg pass 1 exited $PASS1_RC" >&2
+            log "FAILED (pass 1, exit $PASS1_RC): $INPUT"
+            discard_encode_artifacts "$OUTPUT_TMP" "$STDERR_CAPTURE"
+            return 1
+        fi
+        log_ffmpeg_warnings "$STDERR_CAPTURE" "$INPUT"
+        echo " Running ffmpeg pass 2 of 2..."
+    fi
+
     ffmpeg -y -hide_banner -loglevel warning -nostats \
             "${_FF[@]}" \
             ${_CF[@]+"${_CF[@]}"} \
@@ -1584,6 +1631,17 @@ execute_encode() {
             log "FAILED (subtitle stream count ${SUB_COUNT_ACTUAL:-unreadable} != $EXPECTED_SUBS): $INPUT"
             discard_encode_artifacts "$OUTPUT_TMP" "$STDERR_CAPTURE"
             return 1
+        fi
+
+        if (( MAX_OUTPUT_BYTES > 0 )); then
+            local TMP_BYTES
+            TMP_BYTES=$(stat -c '%s' -- "$OUTPUT_TMP" 2>/dev/null || echo 0)
+            if (( TMP_BYTES > MAX_OUTPUT_BYTES )); then
+                echo " ERROR: output is $(( TMP_BYTES / 1000000 )) MB, over the ${MAX_OUTPUT_GB} GB limit; not promoted, source and sidecars untouched" >&2
+                log "FAILED (output ${TMP_BYTES} bytes over the ${MAX_OUTPUT_GB} GB limit): $INPUT"
+                discard_encode_artifacts "$OUTPUT_TMP" "$STDERR_CAPTURE"
+                return 1
+            fi
         fi
 
         if [[ -n "$CURRENT_EXPECTED_SECONDS" ]] && ! verify_merged_duration "$OUTPUT_TMP" "$CURRENT_EXPECTED_SECONDS"; then
@@ -1964,7 +2022,8 @@ process_file() {
     local VID_CODEC="" VID_CODEC_LABEL="" SRC_HEIGHT=0 SRC_FPS="24/1"
     local SRC_TRANSFER="unknown" SRC_DOVI=0 SRC_PIXFMT="unknown"
     local -a AUDIO_LINES=() SUB_LINES=()
-    local PROBE_ERROR=""
+    local -A AUDIO_RATE=()
+    local PROBE_ERROR="" _ar_idx _ar_kbps
 
     while IFS= read -r line; do
         local TYPE="${line%% *}"
@@ -1973,6 +2032,7 @@ process_file() {
             VIDEOFMT)   read -r _ SRC_PIXFMT <<< "$line" ;;
             VIDEOCOLOR) read -r _ SRC_TRANSFER SRC_DOVI <<< "$line" ;;
             AUDIO)      AUDIO_LINES+=("$line") ;;
+            AUDIOKBPS)  read -r _ _ar_idx _ar_kbps <<< "$line"; AUDIO_RATE["$_ar_idx"]="$_ar_kbps" ;;
             SUB)        SUB_LINES+=("$line") ;;
             ERROR)      PROBE_ERROR="${line#ERROR }" ;;
         esac
@@ -2183,7 +2243,50 @@ process_file() {
 
     local SRC_KBPS
     SRC_KBPS="$(probe_overall_kbps "$INPUT")" || SRC_KBPS=""
-    build_video_args    FF_ARGS "$VID_CODEC" "$SRC_HEIGHT" "$SRC_FPS" "$SRC_TRANSFER" "$SRC_DOVI" "$SRC_PIXFMT" "$SRC_KBPS"
+
+    # Size limit (-X): a source larger than the limit is encoded in two passes at a video
+    # bitrate that fits the limit, so the video is never copied and CRF is not used.
+    local VIDEO_TARGET_KBPS="" _src_bytes=0 _sb _dur="" _audio_kbps
+    CAP_PASS1_ARGS=()
+    if (( MAX_OUTPUT_BYTES > 0 )); then
+        for _sb in "${CURRENT_PARTS[@]}"; do
+            _src_bytes=$(( _src_bytes + $(stat -c '%s' -- "$_sb" 2>/dev/null || echo 0) ))
+        done
+        if (( _src_bytes > MAX_OUTPUT_BYTES )); then
+            if (( IS_GROUP )); then
+                _dur="$CURRENT_EXPECTED_SECONDS"
+            else
+                _dur="$(probe_duration "$INPUT")" || _dur=""
+            fi
+            if [[ -z "$_dur" ]]; then
+                echo " ERROR: could not read the duration needed to plan the ${MAX_OUTPUT_GB} GB size limit" >&2
+                log "FAILED (size limit, duration): $INPUT"
+                return 1
+            fi
+            if ! _audio_kbps="$(audio_budget_kbps AUDIO_RATE "${AUDIO_LINES[@]+"${AUDIO_LINES[@]}"}")"; then
+                log "FAILED (size limit, audio bitrate): $INPUT"
+                return 1
+            fi
+            if ! VIDEO_TARGET_KBPS="$(video_budget_kbps "$MAX_OUTPUT_BYTES" "$SIZE_MARGIN_PCT" "$_dur" "$_audio_kbps")"; then
+                echo " ERROR: a ${MAX_OUTPUT_GB} GB limit leaves no video bitrate (audio ${_audio_kbps} kb/s over ${_dur} s)" >&2
+                log "FAILED (size limit leaves no video bitrate): $INPUT"
+                return 1
+            fi
+            echo " Size limit: source $(( _src_bytes / 1000000 )) MB is over ${MAX_OUTPUT_GB} GB; video target ${VIDEO_TARGET_KBPS} kb/s (audio ${_audio_kbps} kb/s, ${SIZE_MARGIN_PCT}% reserve)"
+            log "SIZE LIMIT: $(basename "$INPUT") | video target ${VIDEO_TARGET_KBPS} kb/s, audio ${_audio_kbps} kb/s, limit ${MAX_OUTPUT_GB} GB"
+        fi
+    fi
+
+    build_video_args    FF_ARGS "$VID_CODEC" "$SRC_HEIGHT" "$SRC_FPS" "$SRC_TRANSFER" "$SRC_DOVI" "$SRC_PIXFMT" "$SRC_KBPS" "$VIDEO_TARGET_KBPS"
+    if [[ -n "$VIDEO_TARGET_KBPS" ]]; then
+        # Pass 1 reads the same video arguments, drops audio and subtitles and discards the
+        # output; pass 2 is the main command with -pass 2.
+        local PASSLOG="${SUB_TMP_DIR:-${TMPDIR:-/tmp}}/pass_${FILE_NUM}"
+        CAP_PASS1_ARGS=("${INPUT_ARGS[@]}")
+        build_video_args CAP_PASS1_ARGS "$VID_CODEC" "$SRC_HEIGHT" "$SRC_FPS" "$SRC_TRANSFER" "$SRC_DOVI" "$SRC_PIXFMT" "$SRC_KBPS" "$VIDEO_TARGET_KBPS" >/dev/null 2>&1
+        CAP_PASS1_ARGS+=(-pass 1 -passlogfile "$PASSLOG" -an -sn -f null /dev/null)
+        FF_ARGS+=(-pass 2 -passlogfile "$PASSLOG")
+    fi
     build_audio_args    FF_ARGS "${AUDIO_LINES[@]+"${AUDIO_LINES[@]}"}"
 
     local SUB_OUT_IDX=0
@@ -2200,6 +2303,10 @@ process_file() {
     echo ""
     if (( DRY_RUN )); then
         local DRY_CMD
+        if (( ${#CAP_PASS1_ARGS[@]} > 0 )); then
+            printf -v DRY_CMD '%q ' ffmpeg "${CAP_PASS1_ARGS[@]}"
+            echo " [DRY RUN] pass 1: ${DRY_CMD}"
+        fi
         printf -v DRY_CMD '%q ' ffmpeg "${FF_ARGS[@]}" "${CONTAINER_FLAGS[@]+"${CONTAINER_FLAGS[@]}"}" \
             "$OUTPUT_TMP" "${SIDECAR_FF[@]+"${SIDECAR_FF[@]}"}"
         echo " [DRY RUN] ${DRY_CMD}&& mv -- $(printf '%q %q' "$OUTPUT_TMP" "$OUTPUT")"

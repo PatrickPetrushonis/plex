@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # config.sh: Paths and settings for media.sh. Source, don't run directly.
-# VIDEOS_BASE, DOWNLOADS_BASE, NAS_MOUNT, CRF, PRESET, TUNE, MAX_COPY_KBPS and
+# VIDEOS_BASE, DOWNLOADS_BASE, NAS_MOUNT, CRF, PRESET, TUNE, MAX_COPY_KBPS, MAX_OUTPUT_GB and
 # STAGE_SETTLE_SECONDS take overrides at call time, e.g.:
 #   VIDEOS_BASE=/mnt/scratch/Videos ./media.sh encode
 #   DOWNLOADS_BASE=/mnt/scratch/Downloads ./media.sh rename
 #   NAS_MOUNT=/mnt/other/plexmedia ./media.sh stage -n
 #   CRF=18 PRESET=slow ./media.sh encode
 #   TUNE=animation MAX_COPY_KBPS=0 ./media.sh encode
+#   MAX_OUTPUT_GB=0 ./media.sh encode
 # The directories below derive from the three base variables; a direct override is ignored.
 #
 # shellcheck disable=SC2034
@@ -48,9 +49,14 @@ TUNE="${TUNE:-}"
 # re-encoded instead of copied, so Blu-ray remuxes shrink; 0 always copies.
 MAX_COPY_KBPS="${MAX_COPY_KBPS:-8000}"
 
+# Size limit for each encoded video file, in decimal GB; 0 for none. A source larger than
+# this is encoded in two passes at a bitrate computed to fit, and an output over it is
+# rejected (see README: Output size limit).
+MAX_OUTPUT_GB="${MAX_OUTPUT_GB:-10}"
+
 # Seconds a file in $ARCHIVE_DIR must have gone unmodified before stage moves it,
 # so a copy media_encode.sh -M is still writing is not picked up; 0 skips the check.
 STAGE_SETTLE_SECONDS="${STAGE_SETTLE_SECONDS:-60}"
 
-ENCODER_ARGS=(-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR")
+ENCODER_ARGS=(-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR")
 [[ -z "$TUNE" ]] || ENCODER_ARGS+=(-T "$TUNE")

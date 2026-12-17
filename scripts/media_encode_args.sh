@@ -8,7 +8,8 @@
 # Sourced by media_encode.sh. The caller provides, before calling into this file:
 #   MAX_HEIGHT, MAX_COPY_KBPS, SDR_TONEMAP_CHAIN, CRF, PRESET, TUNE
 #                                                read by build_video_args()
-#   AUDIO_COPY_CODECS, AUDIO_BITRATE             read by build_audio_args()
+#   AUDIO_COPY_CODECS, AUDIO_BITRATE             read by build_audio_args(),
+#                                                 is_audio_copy_codec(), audio_budget_kbps()
 #   SUB_MODE                                     "embed" or "sidecar", read by
 #                                                 build_subtitle_args()
 #   SIDECAR_EXTRACT_LINES                        array build_subtitle_args() appends
@@ -38,7 +39,9 @@ is_hdr_transfer() {
 # Appends the video-stream ffmpeg args to the array named by $1.
 # Args: array name, source codec, source height, source fps, source colour
 # transfer, source Dolby Vision flag (0/1), source pixel format, source overall
-# bitrate in kb/s (empty when unknown).
+# bitrate in kb/s (empty when unknown), video target bitrate in kb/s (empty for CRF).
+# A target means the source is over the size limit: the video is then never copied and is
+# encoded at that average bitrate (-b:v) in place of -crf; the caller runs the two passes.
 # Copy path: h264, within MAX_HEIGHT, not PQ/HLG, 8-bit 4:2:0 (yuv420p or
 # yuvj420p; an unreported pixel format is treated as eligible), and an overall
 # bitrate of at most MAX_COPY_KBPS. A MAX_COPY_KBPS of 0, or an unknown bitrate,
@@ -49,10 +52,10 @@ is_hdr_transfer() {
 build_video_args() {
     # shellcheck disable=SC2178  # false positive: -n declares a fresh nameref scoped to this function, not a reassignment of a prior array
     local -n _FF="$1"
-    local VID_CODEC="$2" SRC_HEIGHT="$3" SRC_FPS="$4" SRC_TRANSFER="$5" SRC_DOVI="$6" SRC_PIXFMT="$7" SRC_KBPS="${8:-}"
+    local VID_CODEC="$2" SRC_HEIGHT="$3" SRC_FPS="$4" SRC_TRANSFER="$5" SRC_DOVI="$6" SRC_PIXFMT="$7" SRC_KBPS="${8:-}" TARGET_KBPS="${9:-}"
     local OUT_HEIGHT VID_TITLE ENCODE_DESC
-    local NEEDS_SDR=0 NEEDS_FMT=0 TOO_HIGH=0
-    local -a VF=()
+    local NEEDS_SDR=0 NEEDS_FMT=0 TOO_HIGH=0 CAPPED=0
+    local -a VF=() RATE_ARGS=(-crf "$CRF")
 
     if is_hdr_transfer "$SRC_TRANSFER"; then
         NEEDS_SDR=1
@@ -64,11 +67,15 @@ build_video_args() {
     if (( MAX_COPY_KBPS > 0 )) && [[ -n "$SRC_KBPS" ]] && (( SRC_KBPS > MAX_COPY_KBPS )); then
         TOO_HIGH=1
     fi
+    if [[ -n "$TARGET_KBPS" ]]; then
+        CAPPED=1
+        RATE_ARGS=(-b:v "${TARGET_KBPS}k")
+    fi
     if (( SRC_DOVI )); then
         echo " WARNING: source carries a Dolby Vision configuration record" >&2
     fi
 
-    if [[ "$VID_CODEC" == "h264" ]] && (( SRC_HEIGHT <= MAX_HEIGHT )) && (( ! NEEDS_SDR )) && (( ! NEEDS_FMT )) && (( ! TOO_HIGH )); then
+    if [[ "$VID_CODEC" == "h264" ]] && (( SRC_HEIGHT <= MAX_HEIGHT )) && (( ! NEEDS_SDR )) && (( ! NEEDS_FMT )) && (( ! TOO_HIGH )) && (( ! CAPPED )); then
         echo " Video: COPY (already h264, transfer not PQ/HLG, 8-bit 4:2:0, within ${MAX_HEIGHT}p, ${SRC_KBPS:-unknown} kb/s overall)"
         _FF+=(-map 0:v:0 -c:v copy)
         VID_TITLE="H.264 ${SRC_HEIGHT}p"
@@ -89,7 +96,11 @@ build_video_args() {
         if (( TOO_HIGH )); then
             ENCODE_DESC+=", ${SRC_KBPS} kb/s overall exceeds the ${MAX_COPY_KBPS} kb/s copy limit"
         fi
-        ENCODE_DESC+=", CRF ${CRF}, preset ${PRESET}${TUNE:+, tune ${TUNE}}"
+        if (( CAPPED )); then
+            ENCODE_DESC+=", two-pass ${TARGET_KBPS} kb/s for the size limit, preset ${PRESET}${TUNE:+, tune ${TUNE}}"
+        else
+            ENCODE_DESC+=", CRF ${CRF}, preset ${PRESET}${TUNE:+, tune ${TUNE}}"
+        fi
         if (( NEEDS_FMT )); then
             ENCODE_DESC+=", pixel format $SRC_PIXFMT converted to yuv420p"
         fi
@@ -106,7 +117,7 @@ build_video_args() {
         fi
         _FF+=(
             -c:v libx264
-            -crf "$CRF"
+            "${RATE_ARGS[@]}"
             -preset "$PRESET"
             -r "$SRC_FPS"
             -pix_fmt yuv420p
@@ -123,6 +134,64 @@ build_video_args() {
     _FF+=(-metadata:s:v:0 "title=${VID_TITLE}")
 }
 
+# -- is_audio_copy_codec --------------------------------------------------------------
+# Returns 0 if the audio codec name $1 is in AUDIO_COPY_CODECS (comma-separated), so its
+# stream is copied, 1 if it is encoded to aac. build_audio_args() and audio_budget_kbps()
+# both ask it, so the size plan and the ffmpeg arguments agree on which streams are copied.
+is_audio_copy_codec() {
+    [[ ",${AUDIO_COPY_CODECS}," == *",$1,"* ]]
+}
+
+# -- audio_bitrate_kbps ---------------------------------------------------------------
+# Echoes AUDIO_BITRATE in kb/s, rounded up, from the forms 192k or 192000. Returns 1
+# with nothing echoed for any other form.
+audio_bitrate_kbps() {
+    if [[ "$AUDIO_BITRATE" =~ ^([0-9]+)[kK]$ ]]; then
+        echo "${BASH_REMATCH[1]}"
+    elif [[ "$AUDIO_BITRATE" =~ ^[0-9]+$ ]]; then
+        echo $(( (AUDIO_BITRATE + 999) / 1000 ))
+    else
+        return 1
+    fi
+}
+
+# -- audio_budget_kbps ----------------------------------------------------------------
+# Echoes the audio bitrate in kb/s that the output will carry. Args: the name of an
+# associative array of source stream index -> bitrate in kb/s ("unknown" or absent when
+# the probe found none), then the AUDIO lines build_audio_args() takes. A copied stream
+# counts at its own bitrate; an encoded stream counts at AUDIO_BITRATE. Returns 1 with a
+# message on stderr when a copied stream has no bitrate or AUDIO_BITRATE is not readable.
+audio_budget_kbps() {
+    local -n _RATES="$1"
+    shift
+    local line _ idx codec rest kbps TOTAL=0
+    for line in "$@"; do
+        read -r _ idx codec rest <<< "$line"
+        if is_audio_copy_codec "$codec"; then
+            kbps="${_RATES[$idx]:-unknown}"
+            if [[ "$kbps" == "unknown" ]]; then
+                echo " ERROR: audio stream $idx ($codec) is copied and the file reports no bitrate for it (no bit_rate, no BPS tag), so the size limit cannot be planned; run with -X 0, or leave $codec out of -a so it is encoded at -b" >&2
+                return 1
+            fi
+        elif ! kbps="$(audio_bitrate_kbps)"; then
+            echo " ERROR: the audio bitrate '$AUDIO_BITRATE' is not in the form 192k or 192000, so the size limit cannot be planned" >&2
+            return 1
+        fi
+        TOTAL="$(awk -v t="$TOTAL" -v k="$kbps" 'BEGIN { printf "%.3f\n", t + k }')"
+    done
+    echo "$TOTAL"
+}
+
+# -- video_budget_kbps ----------------------------------------------------------------
+# Echoes the video bitrate in kb/s, rounded down, that fits a size limit. Args: limit in
+# bytes, reserve in percent of the limit, duration in seconds, audio bitrate in kb/s:
+#   (limit x (100 - reserve) / 100 x 8 / 1000 / duration) - audio
+# Returns 1 with nothing echoed when that is under 1 kb/s.
+video_budget_kbps() {
+    awk -v b="$1" -v m="$2" -v d="$3" -v a="$4" \
+        'BEGIN { v = b * (100 - m) / 100 * 8 / 1000 / d - a; if (v >= 1) { printf "%d\n", v; exit 0 } exit 1 }'
+}
+
 # -- build_audio_args ---------------------------------------------------------------
 # Appends the audio-stream ffmpeg args to the array named by $1: a -map, a codec
 # setting and language and title metadata per stream. Args: array name, then one
@@ -136,24 +205,19 @@ build_audio_args() {
     local -n _FF="$1"
     shift
     local -a AUDIO_LINES=("$@")
-    local -a _CODECS=()
-    local c line
+    local line
 
     if [[ ${#AUDIO_LINES[@]} -eq 0 ]]; then
         echo " Audio: no streams found in source"
         return
     fi
 
-    local -A COPY_SET=()
-    IFS=',' read -ra _CODECS <<< "$AUDIO_COPY_CODECS"
-    for c in "${_CODECS[@]+"${_CODECS[@]}"}"; do COPY_SET["$c"]=1; done
-
     local OUT_AUDIO_IDX=0
     for line in "${AUDIO_LINES[@]}"; do
         local _ SRC_IDX ACODEC AUDIO_LANG AUDIO_TITLE
         read -r _ SRC_IDX ACODEC AUDIO_LANG AUDIO_TITLE <<< "$line"
         _FF+=(-map "0:${SRC_IDX}")
-        if [[ -n "${COPY_SET[$ACODEC]+_}" ]]; then
+        if is_audio_copy_codec "$ACODEC"; then
             echo " Audio[src:$SRC_IDX -> out:$OUT_AUDIO_IDX]: COPY ($ACODEC / $AUDIO_LANG)"
             _FF+=("-c:a:${OUT_AUDIO_IDX}" copy)
         else

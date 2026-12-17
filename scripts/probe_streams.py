@@ -12,6 +12,8 @@ encode mode (called by media_encode.sh) prints one line per stream group:
                                               1 when the video stream carries a Dolby Vision
                                               configuration record)
     AUDIO <index> <codec> <lang> <title>
+    AUDIOKBPS <index> <kbps>                 (after each AUDIO line: the stream's bitrate in kb/s,
+                                              rounded up, or "unknown" when the file reports none)
     SUB <index> <codec> <lang> <is_target> <is_forced> <is_signs> <is_cc> <label>
     ERROR <message>                          (probe failure, or no video stream)
 SUB_LANGS is a comma-separated list of 3-letter codes; is_target is 1 when the track's
@@ -177,8 +179,25 @@ def video_lines(streams):
             f"VIDEOCOLOR {v.get('color_transfer', 'unknown')} {has_dovi}"]
 
 
+def audio_kbps(stream):
+    """Returns the audio stream's bitrate in kb/s, rounded up, as text, or "unknown". The
+    sources are ffprobe's bit_rate and the BPS tag that mkvmerge writes; when both are
+    present the larger is used, so the size plan reserves the cautious value."""
+    tags = {k.lower(): v for k, v in stream.get('tags', {}).items()}
+    values = []
+    for raw in (stream.get('bit_rate'), tags.get('bps')):
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            values.append(n)
+    return str(-(-max(values) // 1000)) if values else 'unknown'
+
+
 def audio_lines(streams, names):
-    """Returns one AUDIO line per audio stream; its title is codec, language and layout."""
+    """Returns an AUDIO line and an AUDIOKBPS line per audio stream; the AUDIO title is codec,
+    language and layout."""
     lines = []
     for s in (s for s in streams if s.get('codec_type') == 'audio'):
         codec = s.get('codec_name', 'unknown')
@@ -186,6 +205,7 @@ def audio_lines(streams, names):
         codec_label = AUDIO_CODEC_NAMES.get(codec, codec.upper())
         title = f"{codec_label} {lang_name(names, out_lang)} {audio_layout_label(s)}".strip()
         lines.append(f"AUDIO {s.get('index', 0)} {codec} {out_lang} {title}")
+        lines.append(f"AUDIOKBPS {s.get('index', 0)} {audio_kbps(s)}")
     return lines
 
 
