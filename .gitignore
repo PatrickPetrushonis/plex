@@ -15,6 +15,7 @@ Thumbs.db
 *.log
 *.pyc
 __pycache__/
+logs/
 
 # Label pipeline: lookup caches and lock files written next to the scripts
 data/*.csv
