@@ -71,6 +71,14 @@
 #     not measured. A source at or under the limit is encoded as usual. Every encoded video
 #     file is measured before it is promoted; one over the limit is rejected, so -M and -A
 #     never act on it. Sidecar subtitle files are not counted
+#   * NFO files for the Plex NFO agent pass through to the output unchanged: NAME.nfo beside
+#     the video (copied beside the output, named for it), tvshow.nfo, season.nfo and movie.nfo
+#     in the video's folder, and tvshow.nfo above a "Season NN" or "Specials" folder (the same
+#     folder of the output tree). They are promoted after the video's checks pass, -M archives
+#     them before the video and -A moves the originals to the backup with it. A folder file
+#     is carried by the first video to finish; one already in the output, the archive or the
+#     backup is skipped. The folder files need a scan root and no -F. An empty .nfo, and the
+#     .nfo of a part of a merged set, are left in the source with a warning
 #   * Audio streams are copied if their codec is in the copy list; otherwise -> aac
 #   * Subtitles: only target languages included; Signs & Songs tracks excluded
 #   * Embedded subtitles: one track per language and type (standard, CC, forced); the
@@ -1111,6 +1119,60 @@ backup_sidecar_subs() {
     return "$FAILED"
 }
 
+# -- discover_nfo_files --------------------------------------------------------------
+# Prints one "SOURCE<TAB>FINAL" line per .nfo file that passes through with INPUT to the
+# output tree. Args: input video, scan root (empty for a file or glob input), output video
+# path, 1 for a merged set. Files: NAME.nfo beside the video (NAME is the video's name
+# without extension) goes beside the output under the output's name; tvshow.nfo, season.nfo
+# and movie.nfo in the video's folder go to the same folder of the output tree, and so does
+# tvshow.nfo in the folder above a "Season NN" or "Specials" folder. The folder files need
+# a scan root and no -F. A folder file is shared by every video in it, so one already in the
+# output, the archive or the backup is skipped: the first video to finish carries it.
+# Messages go to stderr; an empty file and the .nfo of a merged set's part are left in place.
+discover_nfo_files() {
+    local INPUT="$1" ROOT="$2" OUTPUT="$3" IS_GROUP="$4"
+    local IN_DIR OUT_DIR OWN SRC FINAL REL i
+    local -a SRCS=() DESTS=()
+    IN_DIR="$(dirname -- "$INPUT")"
+    OUT_DIR="$(dirname -- "$OUTPUT")"
+    OWN="${INPUT%.*}.nfo"
+    if [[ -f "$OWN" ]]; then
+        if (( IS_GROUP )); then
+            echo " WARNING: NFO beside a part of a merged set is not passed through, stays in the source: $(basename -- "$OWN")" >&2
+        elif [[ ! -s "$OWN" ]]; then
+            echo " WARNING: NFO file is empty, not passed through: $(basename -- "$OWN")" >&2
+        else
+            printf '%s\t%s\n' "$OWN" "${OUTPUT%.*}.nfo"
+        fi
+    fi
+    if [[ -z "$ROOT" ]] || (( FLAT_OUTPUT )); then
+        return 0
+    fi
+    SRCS=("${IN_DIR}/tvshow.nfo" "${IN_DIR}/season.nfo" "${IN_DIR}/movie.nfo")
+    DESTS=("$OUT_DIR" "$OUT_DIR" "$OUT_DIR")
+    if [[ "$(basename -- "$IN_DIR")" =~ ^(Season\ [0-9]+|Specials)$ ]]; then
+        SRCS+=("$(dirname -- "$IN_DIR")/tvshow.nfo")
+        DESTS+=("$(dirname -- "$OUT_DIR")")
+    fi
+    for i in "${!SRCS[@]}"; do
+        SRC="${SRCS[$i]}"
+        [[ -f "$SRC" ]] || continue
+        if [[ ! -s "$SRC" ]]; then
+            echo " WARNING: NFO file is empty, not passed through: $(basename -- "$SRC")" >&2
+            continue
+        fi
+        FINAL="${DESTS[$i]}/$(basename -- "$SRC")"
+        REL="${FINAL#"${OUTPUT_DIR}"/}"
+        if [[ -e "$FINAL" ]] \
+            || { [[ -n "$ARCHIVE_DIR" ]] && [[ -e "${ARCHIVE_DIR}/${REL}" ]]; } \
+            || { [[ -n "$BACKUP_DIR" ]] && [[ -e "$(backup_dest_path "$SRC" "$ROOT" "$BACKUP_DIR")" ]]; }; then
+            echo " NFO: $(basename -- "$SRC") is already in the output, archive or backup, left in the source" >&2
+            continue
+        fi
+        printf '%s\t%s\n' "$SRC" "$FINAL"
+    done
+}
+
 # -- extract_embedded_srt -------------------------------------------------------------
 # Extracts the embedded text tracks with the given source indexes to scratch files
 # "${SUB_TMP_DIR}/raw/e<index>.srt" in a single ffmpeg run. Extracting even one
@@ -1539,6 +1601,13 @@ execute_encode() {
         IFS=$'\t' read -r _j_strip _j_tmp _j_final <<< "$_job"
         CURRENT_SIDECAR_TMPS+=("$_j_tmp")
         rm -f -- "$_j_tmp"
+        # An NFO job carries its source as "copy:PATH" in the strip field.
+        if [[ "$_j_strip" == copy:* ]] && ! cp -- "${_j_strip#copy:}" "$_j_tmp"; then
+            echo " ERROR: could not copy NFO: ${_j_strip#copy:}" >&2
+            log "FAILED (nfo copy): $INPUT"
+            discard_encode_artifacts "$OUTPUT_TMP" "/dev/null"
+            return 1
+        fi
     done
 
     # A leftover .tmp from a run killed hard enough to skip this script's
@@ -2299,6 +2368,16 @@ process_file() {
         build_external_subtitle_args FF_ARGS SUB_OUT_IDX "${EXTSUB_WITH_IDX[@]+"${EXTSUB_WITH_IDX[@]}"}"
     fi
     [[ $SUB_OUT_IDX -eq 0 && ${#SIDECAR_JOBS[@]} -eq 0 ]] && echo " Subtitles: none matching criteria"
+
+    # NFO files pass through as sidecar jobs; BACKUP_LINES makes -A move the originals.
+    local _nfo_src _nfo_final
+    while IFS=$'\t' read -r _nfo_src _nfo_final; do
+        [[ -n "$_nfo_src" ]] || continue
+        SIDECAR_JOBS+=("copy:${_nfo_src}"$'\t'"$(dirname -- "$_nfo_final")/.$(basename -- "${_nfo_final%.*}").tmp.nfo"$'\t'"${_nfo_final}")
+        BACKUP_LINES+=("- nfo ${_nfo_src}")
+        echo " NFO: pass through $(basename -- "$_nfo_src") -> $_nfo_final"
+        log "NFO: $_nfo_src -> $_nfo_final"
+    done < <(discover_nfo_files "$INPUT" "$ROOT" "$OUTPUT" "$IS_GROUP")
 
     echo ""
     if (( DRY_RUN )); then

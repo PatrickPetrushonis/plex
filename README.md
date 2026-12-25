@@ -334,6 +334,21 @@ Every encoded file's video stream is probed while it is still the `.tmp` file. A
 
 The conversion filter chain lives in one constant, `SDR_TONEMAP_CHAIN`, near the top of the script. It uses `hable` tone-mapping with `npl=100`, and was run on a synthetic PQ clip, where it produced bt709 tags; it has not been tuned on real footage, and changing it changes only the look of converted sources.
 
+### NFO files
+
+NFO files for the Plex NFO agent are made by hand; no script writes them. `media_encode.sh` carries them with the video so they reach the archive, and from there `media_stage.sh` and `media_prod.sh`, which move every file that is not hidden.
+
+| File | Copied to |
+|---|---|
+| `NAME.nfo` beside the video (`NAME` is the video's name without extension) | Beside the output, named for it |
+| `tvshow.nfo`, `season.nfo` or `movie.nfo` in the video's folder | The same folder of the output tree |
+| `tvshow.nfo` in the folder above a `Season NN` or `Specials` folder | The same folder above, in the output tree |
+
+- **Order:** a file is copied beside the output as a hidden `.tmp` and promoted with the video's other files after the video's checks pass, so a rejected output leaves no NFO behind. `-M` archives the NFO files before the video, and `-A` moves the originals to the backup with the video.
+- **Shared files:** a folder-level file belongs to every video in its folder. The first video to finish carries it, and a later one finds it gone from the input. A file already in the output, the archive or the backup is skipped and left in the source.
+- **Not passed:** folder-level files for a file or glob input or with `-F`, since they need a mirrored output tree; the `.nfo` of a part of a merged set; an empty `.nfo`. Each is reported as a warning or note and stays in the source.
+- **Where to put them:** `media_ingest.sh` moves a `.nfo` in a download to Trash as a disposable file, and `media_rename.sh` does not rename one with its video. Create each NFO in `INPUT_DIR`, beside the video, after the video has its final name.
+
 ### Output size limit
 
 `MAX_OUTPUT_GB` (the encoder's `-X`) caps each output video file at that many decimal GB (1 GB = 1,000,000,000 bytes). `config.sh` sets 10; the encoder run directly sets 0, which is no limit. The method depends on the source's size:
