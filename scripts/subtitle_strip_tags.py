@@ -36,6 +36,9 @@ import argparse
 import re
 import sys
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 # A span cannot cross a line, so a stray "{\" on one line never swallows text up to a "}"
 # several lines later.
 TAG_PATTERN = re.compile(rb'\{\\[^}\n]*\}')
@@ -69,6 +72,7 @@ def strip_tags(src, dest):
 
 
 def main(argv=None):
+    """Runs 'has' or 'strip' on the files of argv; returns the mode's exit code."""
     p = argparse.ArgumentParser(description="Strip leftover ASS override tags from a plain-text subtitle file.")
     sub = p.add_subparsers(dest='mode', required=True)
     has = sub.add_parser('has', help="exit 0 if SRC contains an override tag, 1 if not, 2 if unreadable")

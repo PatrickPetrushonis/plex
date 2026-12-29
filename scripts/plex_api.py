@@ -13,6 +13,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 URL_ENV = "PLEX_URL"
 TOKEN_ENV = "PLEX_TOKEN"
 SECTION_TYPE_IDS = {"show": 2, "movie": 1}   # Plex's numeric types in listing and edit requests

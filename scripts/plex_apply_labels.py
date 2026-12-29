@@ -37,6 +37,9 @@ from plex_labels_common import (ABORT_AFTER_FAILURES, LIVE, LOG_DIR, close_loggi
 from plex_api import (PAGE_SIZE, SECTION_TYPE_IDS, PlexError, env_token, env_url,
                       find_sections, folder_basename, plex_request, require_credentials)
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 DEFAULT_LOG = os.path.join(LOG_DIR, "plex_apply_labels.log")
 
@@ -309,13 +312,14 @@ def _summary(log, counts, dry_run):
 
 
 def main(argv=None):
+    """Parses argv and applies the labels; returns the exit code of run()."""
     p = argparse.ArgumentParser(description="Apply Age/Target labels to Plex show and movie libraries.")
     p.add_argument("csv", help="labels CSV with Plex Folder, Age, Target columns")
-    p.add_argument("--library", action="append", default=None,
+    p.add_argument("-L", "--library", action="append", default=None,
                    help="library title to search; repeatable (default: all show and movie libraries)")
-    p.add_argument("--url", default=env_url())
+    p.add_argument("-u", "--url", default=env_url())
     p.add_argument("-n", "--dry-run", action="store_true", help="report changes; modify nothing")
-    p.add_argument("--log", default=DEFAULT_LOG)
+    p.add_argument("-l", "--log", default=DEFAULT_LOG)
     a = p.parse_args(argv)
     return run(a.csv, a.url, env_token(), a.library, a.dry_run, a.log)
 

@@ -30,6 +30,9 @@ import media_classify as mc
 from media_inventory import normalize_title
 from plex_labels_common import ApiError
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 if hasattr(os, "geteuid") and os.geteuid() == 0:
     sys.exit("ERROR: do not run this with sudo, it creates files a normal user needs to own.")
 
@@ -226,6 +229,7 @@ def record(root: Path, target: Path, link: str, hashes: list):
 
 
 def main(argv: list) -> int:
+    """Records the magnet link of one added torrent; returns the exit code."""
     parser = argparse.ArgumentParser(description="Record an added torrent's magnet link.")
     parser.add_argument("-m", dest="magnets", required=True)
     parser.add_argument("-O", dest="opdir", required=True)

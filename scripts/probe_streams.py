@@ -34,6 +34,9 @@ import json
 import subprocess
 import sys
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 VIDEO_CODEC_NAMES = {
     'h264': 'H.264',
     'hevc': 'H.265',
@@ -102,7 +105,7 @@ def run_ffprobe(path, select=None):
     cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_streams']
     if select:
         cmd += ['-select_streams', select]
-    result = subprocess.run(cmd + [path], capture_output=True, text=True)
+    result = subprocess.run(cmd + [path], capture_output=True, text=True, check=False)
     if result.returncode != 0:
         return [], ("probe", result.returncode, result.stderr.strip())
     try:
@@ -236,7 +239,7 @@ def forced_sized_indexes(path, streams, sub_langs):
     result = subprocess.run(
         ['ffprobe', '-v', 'error', '-select_streams', 's', '-count_packets',
          '-show_entries', 'stream=index,nb_read_packets', '-of', 'csv=p=0', path],
-        capture_output=True, text=True)
+        capture_output=True, text=True, check=False)
     if result.returncode != 0:
         return set()
     counts = {}
@@ -307,6 +310,7 @@ def scan_output(path):
 
 
 def main(argv=None):
+    """Prints the stream lines of the encode or scan mode; returns 0."""
     p = argparse.ArgumentParser(description="Print a media file's streams as lines for a shell caller.")
     sub = p.add_subparsers(dest='mode', required=True)
     enc = sub.add_parser('encode', help="video, audio and subtitle lines for media_encode.sh")

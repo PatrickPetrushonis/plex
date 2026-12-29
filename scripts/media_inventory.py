@@ -526,6 +526,7 @@ def check_roots(roots: list[Root]) -> list[str]:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
+    """Returns the parsed options of argv."""
     parser = argparse.ArgumentParser(description="Compare media on disk with saved magnet links.")
     parser.add_argument("-m", dest="magnets", help="magnets directory (required)")
     parser.add_argument("-r", dest="roots", action="append", default=[],
@@ -543,6 +544,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str]) -> int:
+    """Compares media on disk with the saved magnet links; returns the exit code."""
     args = parse_args(argv)
     if not 0.0 < args.ratio <= 1.0:
         print("ERROR: -t must be above 0 and at most 1.", file=sys.stderr)

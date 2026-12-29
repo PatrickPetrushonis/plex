@@ -19,6 +19,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 LOG_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "logs"))   # created on first run
 
@@ -173,6 +176,7 @@ class LiveStatus:
     FRAMES = "|/-\\"
 
     def __init__(self):
+        """Sets the idle state of the status line."""
         self.lock = threading.RLock()
         self._text = ""
         self._started = 0.0

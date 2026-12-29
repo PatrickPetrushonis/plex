@@ -74,6 +74,9 @@ import sys
 import plex_get_labels as labels
 from plex_labels_common import ApiError, atomic_write, normalize_title, split_folder_name
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 DEFAULT_CACHE = os.path.join(os.path.dirname(SCRIPT_DIR), "data", "cache",
                              "media_classify_cache.json")
@@ -221,7 +224,7 @@ def video_seconds(path):
         result = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", path],
-            capture_output=True, text=True)
+            capture_output=True, text=True, check=False)
     except FileNotFoundError:
         raise ClassifyError("ffprobe not found on PATH") from None
     if result.returncode != 0:
@@ -290,6 +293,7 @@ class Classifier:
     library list for one run."""
 
     def __init__(self, key, cache_path, overrides, library_rows, library_titles):
+        """Stores the TMDB key, cache path, overrides and library data; loads the cache."""
         self.key = key
         self.cache_path = cache_path
         self.overrides = overrides
@@ -454,7 +458,7 @@ def main(argv=None):
     p.add_argument("-E", "--exts", required=True, help="video extensions, e.g. 'mp4|mkv'")
     p.add_argument("-C", "--overrides", default=None, help="category overrides file")
     p.add_argument("-L", "--folders", default=None, help="plex_folders.csv")
-    p.add_argument("--cache", default=DEFAULT_CACHE, help="lookup cache file")
+    p.add_argument("-c", "--cache", default=DEFAULT_CACHE, help="lookup cache file")
     p.add_argument("entry", help="top-level entry folder")
     a = p.parse_args(argv)
     try:

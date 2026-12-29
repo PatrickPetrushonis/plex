@@ -20,6 +20,9 @@ import re
 import sys
 import tempfile
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 CUE_TIME = re.compile(
     r'^\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*'
     r'(\d+):(\d{2}):(\d{2})[,.](\d{1,3})(.*)$')
@@ -69,6 +72,7 @@ def join_files(pairs):
 
 
 def main(argv=None):
+    """Joins the SRT files of argv into DEST, each shifted by its offset."""
     p = argparse.ArgumentParser(description="Join SubRip files, shifting each by an offset.")
     sub = p.add_subparsers(dest='mode', required=True)
     j = sub.add_parser('join', help="join OFFSET SRT pairs into DEST")

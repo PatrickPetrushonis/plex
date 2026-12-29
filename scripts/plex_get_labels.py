@@ -1304,6 +1304,7 @@ def _run(folders, dst, dry_run, cache_path, log, source="jikan", client_id=None,
             rows.append(row)
 
         def write(f):
+            """Writes the header and the rows to the open file f."""
             w = csv.writer(f)
             w.writerow(HEADER)
             w.writerows(rows)
@@ -1356,29 +1357,30 @@ def _run(folders, dst, dry_run, cache_path, log, source="jikan", client_id=None,
 
 
 def main(argv=None):
+    """Parses argv and runs the label stage; returns its exit code."""
     p = argparse.ArgumentParser(description="Label Plex folders with Age/Target from MAL "
                                             "and TMDB.")
     p.add_argument("src", help="plex_folders.csv")
     p.add_argument("dst", help="plex_labels.csv")
     p.add_argument("-f", "--force", action="store_true", help="overwrite an existing DST")
     p.add_argument("-n", "--dry-run", action="store_true", help="report only; touch nothing")
-    p.add_argument("--source", choices=SOURCES, default="jikan")
-    p.add_argument("--cache", default=DEFAULT_CACHE)
-    p.add_argument("--log", default=DEFAULT_LOG)
-    p.add_argument("--no-tmdb", action="store_true", help="skip TMDB for folders MAL lacks")
-    p.add_argument("--no-source-works", action="store_true",
+    p.add_argument("-s", "--source", choices=SOURCES, default="jikan")
+    p.add_argument("-c", "--cache", default=DEFAULT_CACHE)
+    p.add_argument("-l", "--log", default=DEFAULT_LOG)
+    p.add_argument("-T", "--no-tmdb", action="store_true", help="skip TMDB for folders MAL lacks")
+    p.add_argument("-W", "--no-source-works", action="store_true",
                    help="skip the AniList/MAL lookup of the source manga's demographic")
-    p.add_argument("--check-source-route", action="store_true",
+    p.add_argument("-R", "--check-source-route", action="store_true",
                    help="log whether source-work demographics agree with MAL's own for "
                         "anime that already have one (mal-api only; output unchanged)")
-    p.add_argument("--assess-genres", action="store_true",
+    p.add_argument("-A", "--assess-genres", action="store_true",
                    help="log how well genre predicts Target on anime that already have a "
                         "demographic (output unchanged)")
-    p.add_argument("--no-idmap", action="store_true",
+    p.add_argument("-I", "--no-idmap", action="store_true",
                    help="do not use the ID map; find every folder by title search")
-    p.add_argument("--refresh-idmap", action="store_true",
+    p.add_argument("-r", "--refresh-idmap", action="store_true",
                    help="download the ID map again even when the saved copy is recent")
-    p.add_argument("--idmap", default=DEFAULT_IDMAP, help="where the ID map is saved")
+    p.add_argument("-m", "--idmap", default=DEFAULT_IDMAP, help="where the ID map is saved")
     a = p.parse_args(argv)
     client_id = os.environ.get(CLIENT_ID_ENV, "").strip() or None
     tmdb_key = os.environ.get(TMDB_KEY_ENV, "").strip() or None

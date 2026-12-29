@@ -42,6 +42,9 @@ from plex_labels_common import (LIVE, LOG_DIR, atomic_write, close_logging, hold
 from plex_api import (PAGE_SIZE, PlexError, env_token, env_url, find_sections, folder_basename,
                       plex_request, require_credentials)
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 DEFAULT_LOG = os.path.join(LOG_DIR, "plex_sync_folders.log")
 FOLDER_COLUMN = "Plex Folder"
@@ -228,6 +231,7 @@ def run(csv_path, base_url, token, libraries, directory, dry_run, force, log_pat
         lock = os.path.join(SCRIPT_DIR, ".plex_sync_folders.lock")
         with hold_lock(lock, "ERROR: another plex_sync_folders.py run is in progress"):
             def write(f):
+                """Writes the header and the merged rows to the open file f."""
                 w = csv.writer(f)
                 w.writerow(header)
                 w.writerows(merged)
@@ -243,17 +247,18 @@ def run(csv_path, base_url, token, libraries, directory, dry_run, force, log_pat
 
 
 def main(argv=None):
+    """Parses argv and syncs the folder list; returns the exit code."""
     p = argparse.ArgumentParser(description="Create or update the Plex folder list CSV.")
     p.add_argument("csv", help="folder list CSV; created when missing")
-    p.add_argument("--library", action="append", default=None,
+    p.add_argument("-L", "--library", action="append", default=None,
                    help="show library title to list; repeatable (default: all show libraries)")
-    p.add_argument("--url", default=env_url())
-    p.add_argument("--dir", default=None, dest="directory",
+    p.add_argument("-u", "--url", default=env_url())
+    p.add_argument("-d", "--dir", default=None, dest="directory",
                    help="list the sub-directories of this path instead of asking Plex")
     p.add_argument("-n", "--dry-run", action="store_true", help="report changes; write nothing")
     p.add_argument("-f", "--force", action="store_true",
                    help="allow removing more than half of the existing rows")
-    p.add_argument("--log", default=DEFAULT_LOG)
+    p.add_argument("-l", "--log", default=DEFAULT_LOG)
     a = p.parse_args(argv)
     return run(a.csv, a.url, env_token(), a.library, a.directory, a.dry_run, a.force, a.log)
 

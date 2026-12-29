@@ -23,6 +23,9 @@ import subprocess
 import sys
 import tempfile
 
+if sys.version_info < (3, 10):
+    sys.exit(f"ERROR: Python 3.10+ required (current: {sys.version.split()[0]})")
+
 try:
     from PIL import Image
 except ImportError:
@@ -88,6 +91,7 @@ def decode_field(spu, offset, width, rows):
     total = len(spu) * 2
 
     def get():
+        """Returns the next 4-bit value of the SPU data, 0 past its end."""
         nonlocal nib
         if nib >= total:
             return 0
@@ -191,7 +195,7 @@ def ocr_image(img, lang):
     try:
         pad.save(name)
         r = subprocess.run(['tesseract', name, '-', '-l', lang, '--psm', '6'],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, check=False)
     finally:
         os.unlink(name)
     if r.returncode != 0:
@@ -206,6 +210,7 @@ def fix_pipes(line):
 
 
 def fmt(ms):
+    """Returns ms as an SRT timestamp, HH:MM:SS,mmm."""
     s, m = divmod(max(ms, 0), 1000)
     mi, s = divmod(s, 60)
     h, mi = divmod(mi, 60)
@@ -213,6 +218,7 @@ def fmt(ms):
 
 
 def cmd_tracks(idx):
+    """Prints 'LANG INDEX' for each track of idx that has cues; returns 0."""
     _, tracks = read_idx(idx)
     for lang, index, cues in tracks:
         if cues:
@@ -221,6 +227,7 @@ def cmd_tracks(idx):
 
 
 def cmd_ocr(idx, index, out, lang):
+    """OCRs track index of idx's .sub into the SRT out; returns the exit code."""
     if Image is None:
         print('subtitle_ocr.py: Pillow is not installed', file=sys.stderr)
         return 1
@@ -273,6 +280,7 @@ def cmd_ocr(idx, index, out, lang):
 
 
 def main(argv):
+    """Dispatches 'tracks' and 'ocr'; prints the usage and returns 2 otherwise."""
     if len(argv) == 3 and argv[1] == 'tracks':
         return cmd_tracks(argv[2])
     if len(argv) == 6 and argv[1] == 'ocr' and argv[3].isdigit():
