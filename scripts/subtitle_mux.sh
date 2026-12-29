@@ -215,7 +215,7 @@ discover_sidecar_subs() {
 # directory and report_unclaimed_sidecars lists it. Each decision is printed to
 # stderr. Needs subtitle_profile.sh sourced by the caller.
 review_sidecar_subs() {
-    local line lang type path key t
+    local line lang type path t
     local -a langs=()
     local -A kept=() hashes=() cues=()
     while IFS= read -r line; do
@@ -308,11 +308,11 @@ count_subtitle_streams() {
     fi
 }
 
+SUB_COUNT_ACTUAL=""
 # Sets SUB_COUNT_ACTUAL to the probed subtitle stream count of FILE (empty if
 # the probe failed). Returns 0 if the count equals EXPECTED, 1 otherwise or on
 # probe failure. Call on the .tmp output, before it is promoted and before any
 # source file is moved.
-SUB_COUNT_ACTUAL=""
 verify_subtitle_count() {
     local FILE="$1" EXPECTED="$2"
     SUB_COUNT_ACTUAL=""

@@ -98,6 +98,7 @@ progress_run() {
         wait "$spinner_pid" 2>/dev/null || true
         progress_clear
     fi
+    # shellcheck disable=SC2034  # documented output of this function; no script reads it yet
     PROGRESS_ELAPSED=$(( SECONDS - start ))
     return "$rc"
 }

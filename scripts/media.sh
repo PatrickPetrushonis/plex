@@ -40,6 +40,12 @@
 # that file exists; PLEX_ENV_FILE names another path. Values in the file replace
 # the same names already in the environment.
 set -euo pipefail
+
+if (( BASH_VERSINFO[0] < 4 )); then
+    echo "ERROR: bash 4.0+ required (current: $BASH_VERSION)" >&2
+    exit 1
+fi
+
 cd "$(dirname "${BASH_SOURCE[0]}")"
 # shellcheck source=./config.sh
 source ./config.sh
@@ -51,6 +57,7 @@ if [[ -f "$PLEX_ENV_FILE" ]]; then
     source "$PLEX_ENV_FILE"
 fi
 
+# Prints this script's header comment and exits 0.
 usage() {
     grep '^#' "$0" | grep -v '#!/' | sed 's/^# \{0,2\}//' || true
     exit 0

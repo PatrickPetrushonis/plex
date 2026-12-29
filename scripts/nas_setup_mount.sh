@@ -99,6 +99,7 @@ DRY_RUN=0
 SKIP_MOUNT=0
 FSTAB_PATH="/etc/fstab"   # not exposed as a flag: overridden directly by tests, never by a real invocation
 
+# Prints this script's header comment and exits 0.
 usage() {
     grep '^#' "$0" | grep -v '#!/' | sed 's/^# \{0,2\}//' || true
     exit 0

@@ -66,6 +66,7 @@ RECURSE=0
 CUSTOM_EXTS=""
 REPORT_FILE=""
 
+# Prints this script's header comment and exits 0.
 usage() {
     grep '^#' "$0" | grep -v '#!/' | sed 's/^# \{0,2\}//' || true
     exit 0

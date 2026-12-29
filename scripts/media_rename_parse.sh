@@ -649,6 +649,7 @@ abs_locate() {
     return 0
 }
 
+declare -A EPISODE_STEMS=()
 # Counts, per folder, the videos that carry an inferred episode token and
 # share a stem (the name minus the token), into EPISODE_STEMS keyed
 # "<dir>|<pre>|<rest>". A bare number alone is not evidence of a series - it
@@ -660,7 +661,6 @@ abs_locate() {
 # stdin. A second count per episode number (key suffix "|ABS_EP") lets
 # normalize_absolute_episode leave two files with one number alone: they are
 # copies, not a series. Clobbers ABS_*.
-declare -A EPISODE_STEMS=()
 build_episode_stems() {
     local f base dir
     while IFS= read -r -d '' f; do

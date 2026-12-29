@@ -775,13 +775,13 @@ folder_has_episodes() {
     return 1
 }
 
+declare -A SHOW_FOLDER_TITLE=()
 # Finds the show folder for a file in DIR: the outermost folder between the
 # scanned root (excluded) and DIR (included) that is named "Title (YYYY)" and
 # holds at least one episode. Sets SHOW_DIR and SHOW_TITLE, both empty when
 # there is none. Answers are cached per folder in SHOW_FOLDER_TITLE, since
 # every file in a show asks about the same few folders. Clobbers ABS_* and
 # PARSED_*. Always returns 0.
-declare -A SHOW_FOLDER_TITLE=()
 find_show_folder() {
     local dir="$1" d base
     local -a chain=()

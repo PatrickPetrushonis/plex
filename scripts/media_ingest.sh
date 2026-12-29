@@ -831,7 +831,7 @@ if (( PREVIEW_RC != 0 )); then
     if (( PREVIEW_RC == 2 )); then
         echo "NEEDS A DECISION: the preview skipped, left unmatched or would delete files. A real run still renames every file that can be renamed, then stops before the move."
     else
-        echo "FAILED: the preview exited $PREVIEW_RC; nothing was changed." >&2
+        echo "FAILED: the preview exited $PREVIEW_RC; nothing was applied." >&2
     fi
     (( DRY_RUN )) && exit "$PREVIEW_RC"
     log "PREVIEW exit $PREVIEW_RC: $SOURCE_DIR"

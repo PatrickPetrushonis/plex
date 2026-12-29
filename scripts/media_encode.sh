@@ -1290,7 +1290,7 @@ strip_embedded_text_tracks() {
     # shellcheck disable=SC2178  # false positive: -n declares a fresh nameref scoped to this function, not a reassignment of a prior array
     local -n _SL="$2"
     local -n _REPL="$3"
-    local -a kept=() plan=() cands=()
+    local -a keep_lines=() plan=() cands=()
     local -A winner=() extracted=()
     local line entry idx raw type key list
 
@@ -1351,7 +1351,7 @@ strip_embedded_text_tracks() {
     for entry in "${plan[@]+"${plan[@]}"}"; do
         line="${entry:2}"
         if [[ "${entry:0:1}" == "K" ]]; then
-            kept+=("$line")
+            keep_lines+=("$line")
             continue
         fi
 
@@ -1362,12 +1362,12 @@ strip_embedded_text_tracks() {
         if [[ -z "${extracted[$idx]+_}" ]]; then
             echo " WARNING: could not read embedded subtitle src:$idx to check it for override tags; muxing it unchecked" >&2
             log "SUBTITLE TAG CHECK FAILED: $INPUT src:$idx (muxed unchecked)"
-            kept+=("$line")
+            keep_lines+=("$line")
             continue
         fi
 
         if ! python3 "$STRIP_PY" has "$raw"; then
-            kept+=("$line")
+            keep_lines+=("$line")
             continue
         fi
 
@@ -1378,12 +1378,12 @@ strip_embedded_text_tracks() {
         else
             printf ' WARNING: tag-strip failed for embedded subtitle src:%s; muxing the original (may still show {\\an8}-style text on screen)\n' "$idx" >&2
             log "SUBTITLE TAG STRIP FAILED: $INPUT src:$idx (muxed unstripped)"
-            kept+=("$line")
+            keep_lines+=("$line")
         fi
     done
     rm -f -- "${SUB_TMP_DIR}"/raw/e*.srt
 
-    _SL=("${kept[@]+"${kept[@]}"}")
+    _SL=("${keep_lines[@]+"${keep_lines[@]}"}")
 }
 
 # -- build_sidecar_outputs ------------------------------------------------------------
@@ -1533,11 +1533,11 @@ verify_sdr_output() {
     ! is_hdr_transfer "${TRANSFER:-unknown}"
 }
 
+MERGED_DURATION_ACTUAL=""
 # -- verify_merged_duration -----------------------------------------------------------
 # Sets MERGED_DURATION_ACTUAL to the duration of FILE in seconds (empty when it cannot
 # be read). Returns 0 when it is within the merge tolerance of EXPECTED seconds, 1
 # otherwise or when it cannot be read. Call on the .tmp output of a merged set.
-MERGED_DURATION_ACTUAL=""
 verify_merged_duration() {
     local FILE="$1" EXPECTED="$2"
     MERGED_DURATION_ACTUAL=""
@@ -1952,6 +1952,7 @@ tesseract_lang() {
     esac
 }
 
+VOBSUB_SHADOWED=()
 # Finds the VobSub sidecars next to INPUT: for each target language in SUB_LANGS and
 # each of <base>.<lang2>.idx, <base>.<lang2>.cc.idx (or .sdh.idx, after .cc) and
 # <base>.<lang2>.forced.idx, an .idx with its .sub beside it and a track of that
@@ -1963,7 +1964,6 @@ tesseract_lang() {
 # that cannot be used for any other reason is in neither array, so it is reported as
 # unclaimed. Runs in the calling shell (no command substitution) so the one-time OCR
 # warning is kept.
-VOBSUB_SHADOWED=()
 discover_vobsub_sidecars() {
     local INPUT="$1"
     VOBSUB_SHADOWED=()
@@ -2183,7 +2183,10 @@ process_file() {
             VIDEOFMT)   read -r _ SRC_PIXFMT <<< "$line" ;;
             VIDEOCOLOR) read -r _ SRC_TRANSFER SRC_DOVI <<< "$line" ;;
             AUDIO)      AUDIO_LINES+=("$line") ;;
-            AUDIOKBPS)  read -r _ _ar_idx _ar_kbps <<< "$line"; AUDIO_RATE["$_ar_idx"]="$_ar_kbps" ;;
+            AUDIOKBPS)
+                read -r _ _ar_idx _ar_kbps <<< "$line"
+                # shellcheck disable=SC2034  # read through the nameref in audio_budget_kbps
+                AUDIO_RATE["$_ar_idx"]="$_ar_kbps" ;;
             SUB)        SUB_LINES+=("$line") ;;
             ERROR)      PROBE_ERROR="${line#ERROR }" ;;
         esac

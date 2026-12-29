@@ -82,6 +82,7 @@ APPLY_PY="${SCRIPT_DIR}/plex_apply_labels.py"
 # shellcheck source=./media_progress.sh
 source "${SCRIPT_DIR}/media_progress.sh"
 
+# Prints this script's header comment and exits 0.
 usage() {
     grep '^#' "$0" | grep -v '#!/' | sed 's/^# \{0,2\}//' || true
     exit 0
@@ -96,12 +97,16 @@ run_sync() {
     python3 "$SYNC_PY" "$FOLDERS_CSV" ${args[@]+"${args[@]}"} "$@"
 }
 
+# Runs plex_get_labels.py on FOLDERS_CSV, writing LABELS_CSV; ARGS ($@) pass
+# through.
 run_get() {
     [[ -f "$LABELS_PY" ]] || { echo "ERROR: not found: $LABELS_PY" >&2; exit 1; }
     [[ -f "$FOLDERS_CSV" ]] || { echo "ERROR: not found: $FOLDERS_CSV (run '${0##*/} sync' first)" >&2; exit 1; }
     python3 "$LABELS_PY" "$FOLDERS_CSV" "$LABELS_CSV" "$@"
 }
 
+# Runs plex_apply_labels.py on LABELS_CSV after checking PLEX_URL and
+# PLEX_TOKEN; ARGS ($@) pass through.
 run_apply() {
     [[ -f "$APPLY_PY" ]] || { echo "ERROR: not found: $APPLY_PY" >&2; exit 1; }
     [[ -f "$LABELS_CSV" ]] || { echo "ERROR: not found: $LABELS_CSV (run '${0##*/} get' first)" >&2; exit 1; }
@@ -112,12 +117,12 @@ run_apply() {
     python3 "$APPLY_PY" "$LABELS_CSV" ${args[@]+"${args[@]}"} "$@"
 }
 
+NEEDS_ATTENTION=0
 # stage NAME LAST COMMAND...: runs one stage in a subshell. Exit 2 from a stage means it
 # completed but some lookups or rows need attention (see its summary). For a stage before
 # the last that stops the pipeline, so a partial result is never applied to Plex; for the
 # last stage (LAST=1) the work is already done, so it is reported and the run exits 2 at
 # the end.
-NEEDS_ATTENTION=0
 stage() {
     local name="$1" last="$2"; shift 2
     echo "==> ${name}"
@@ -135,12 +140,14 @@ stage() {
     fi
 }
 
+# Runs sync, get and apply in order after checking the environment; -n makes
+# every stage a dry run.
 run_all() {
     local dry_run=0 check_route=0 arg
     for arg in "$@"; do
         case "$arg" in
             -n|--dry-run) dry_run=1 ;;
-            --check-source-route) check_route=1 ;;
+            -R|--check-source-route) check_route=1 ;;
             -h|--help) usage ;;
             *) echo "ERROR: unknown argument: $arg" >&2
                echo "Usage: ${0##*/} [all] [-n|--dry-run] [--check-source-route] [-h]" >&2
