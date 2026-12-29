@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # media_inventory.py: Compare the media on disk with the saved magnet links.
 #
-# Usage:  ./media_inventory.py -m MAGNETS_DIR -O DIR [-r ROOT]... [-N NAS_ROOT]... [-t RATIO] [-v]
+# Usage:  ./media_inventory.py -m MAGNETS_DIR -O DIR [-r ROOT]... [-N NAS_ROOT]... [-b BACKUP]... [-t RATIO]
 #         VIDEO_EXTS="mp4|mkv|..." in the environment; ./media.sh inventory sets everything
 #
 # Every media root and the magnets directory share one layout: <Category>/<Entry>
@@ -12,10 +12,19 @@
 # and the number words one to twenty versus digits do not matter; "+" reads as "plus";
 # so does a leading "the", "a" or "an" when more words follow.
 #
-# Report sections:
+# The report opens with the summary line, then these sections; an empty one is omitted.
+#   media       one line per title, by category, "missing" first, then largest first:
+#               STATUS, SIZE, BACKUP, TITLE and, for a review status, the match
+#   orphan      a magnet file no title matches; review
+#   no link     a magnet file that holds no "magnet:?" link; it matches nothing
+#   duplicate   two magnet files in one category normalize to the same name
+#   sizes       entries and bytes per root and per root and category
+#   errors      paths that could not be read or compared
+#
+# STATUS values:
 #   have        the title's name matches a magnet file that holds a link, or a link
 #               of a magnet file already paired with another title names it too
-#               (listed with "shared link")
+#               (shown with "shared link")
 #   missing     no magnet file matches; reassess the link
 #   franchise   no exact match, but a magnet file with no title of its own covers the
 #               title; review. A link name ("dn=") in the same category covers a title
@@ -29,23 +38,26 @@
 #   near        no exact match, but a magnet file name is similar (ratio of at
 #               least -t, default 0.85); review
 #   category    the same name exists as a magnet file in another category; review
-#   orphan      a magnet file no title matches; review
-#   no link     a magnet file that holds no "magnet:?" link; it matches nothing
-#   duplicate   two magnet files in one category normalize to the same name
+#
+# SIZE is the title's bytes in the -r and -N roots, or in the -b roots when it is only
+# there (GB is 1,000,000,000 bytes). BACKUP is "yes" when a -b root has an entry of that
+# category and name, "no" when none has, "-" without -b; seasons and files are not
+# compared, and it does not affect the exit code.
 #
 # Media roots (each read-only): -r names a local root and -N a root on a mounted NAS
 # share, which must be a mount point holding at least one category folder, so an
-# unmounted share is never read as an empty library. At least one root is required.
+# unmounted share is never read as an empty library. -b names a backup root, checked
+# the same way as -N. At least one root is required.
 # Names that start with ".", "#" or "@" are skipped, so #archive, #staging and @eaDir
-# never count. The script has no defaults: media.sh inventory passes the magnets
+# never count, and neither does lost+found. The script has no defaults: media.sh inventory passes the magnets
 # directory, -O and the roots from config.sh, and VIDEO_EXTS from video_exts.sh in the
 # environment. VIDEO_EXTS lists the extensions (pipe-delimited) of a loose video file,
 # which is named without its extension.
 #
 # The script reads the roots and the magnets directory and writes one file,
-# OPDIR/Logs/Media_inventory_<date>_<time>.txt (-O).
+# OPDIR/Logs/Inventory_<date>_<time>.txt (-O).
 # It changes nothing else, so it takes no lock and has no dry run: two runs at once
-# only write two reports. The terminal shows every section except "have", which -v adds.
+# only write two reports. The terminal shows only the report's path.
 #
 # Exit codes: 0 no review item; 1 a missing option or VIDEO_EXTS, a missing or unmounted
 # root, an empty NAS share or a failed write; 2 at least one missing, franchise, near, category,
@@ -57,6 +69,7 @@ import datetime
 import difflib
 import os
 import re
+import stat
 import sys
 import unicodedata
 import urllib.parse
@@ -79,6 +92,8 @@ INNER_MATCH_MIN_TOKENS = 3
 LEADING_ARTICLES = frozenset(("the", "a", "an"))
 COLLECTION_WORDS = frozenset("collection trilogy duology quadrilogy pentalogy saga anthology franchise".split())
 SKIP_PREFIXES = (".", "#", "@")
+SKIP_NAMES = frozenset(("lost+found",))
+BYTES_PER_GB = 1_000_000_000
 VIDEO_EXTS_VAR = "VIDEO_EXTS"
 NUMBER_WORDS = {
     word: str(number)
@@ -160,7 +175,7 @@ def entry_title(name: str, is_file: bool, video_exts: frozenset) -> str:
 
 def visible(name: str) -> bool:
     """True when a directory entry counts as media or a category."""
-    return not name.startswith(SKIP_PREFIXES) and not name.endswith(".tmp")
+    return not name.startswith(SKIP_PREFIXES) and not name.endswith(".tmp") and name not in SKIP_NAMES
 
 
 def scan_media(roots: list[Root], video_exts: frozenset) -> tuple[dict, list[str]]:
@@ -196,6 +211,94 @@ def scan_media(roots: list[Root], video_exts: frozenset) -> tuple[dict, list[str
         for key, slot in found.items()
     }
     return media, errors
+
+
+def tree_size(path: Path, errors: list[str]) -> int:
+    """Return the bytes of the regular files at or under path, symlinks not followed and
+    @eaDir skipped. An unreadable path adds an error line and counts as 0."""
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode):
+            return info.st_size
+        if not stat.S_ISDIR(info.st_mode):
+            return 0
+        children = list(path.iterdir())
+    except OSError as exc:
+        errors.append(f"cannot size {path}: {exc}")
+        return 0
+    return sum(tree_size(child, errors) for child in children if child.name != "@eaDir")
+
+
+def scan_sizes(roots: list[Root], video_exts: frozenset) -> tuple[list, list[str]]:
+    """Return ([(bytes, root, category, normalized name)], errors) for every visible
+    entry of every root. A directory that cannot be listed is reported by scan_media."""
+    sizes, errors = [], []
+    for root in roots:
+        try:
+            categories = sorted(p for p in root.path.iterdir() if p.is_dir() and visible(p.name))
+        except OSError:
+            continue
+        for category in categories:
+            try:
+                entries = sorted(p for p in category.iterdir() if visible(p.name))
+            except OSError:
+                continue
+            for entry in entries:
+                norm = normalize_title(entry_title(entry.name, entry.is_file(), video_exts))
+                sizes.append((tree_size(entry, errors), str(root.path), category.name, norm))
+    return sizes, errors
+
+
+def total_lines(sizes: list) -> list[str]:
+    """Return the size section: entries and bytes per root and per root and category."""
+    totals: dict = {}
+    for size, root, category, _ in sizes:
+        for key in ((root, ""), (root, category)):
+            count, total = totals.get(key, (0, 0))
+            totals[key] = (count + 1, total + size)
+    if not totals:
+        return []
+    lines = ["-- sizes by root and category"]
+    lines += [f"   {total / BYTES_PER_GB:10.1f} GB  {count:5d}  {root}{'/' + category if category else ''}"
+              for (root, category), (count, total) in sorted(totals.items())]
+    lines.append("")
+    return lines
+
+
+def media_lines(inv: Inventory, sizes: list, backups: list[Root]) -> list[str]:
+    """Return the media section: one line per title, by category, missing first, then
+    largest first."""
+    saved = {str(r.path) for r in backups}
+    by_title: dict = {}
+    for size, root, category, norm in sizes:
+        roots = by_title.setdefault((category, norm), {})
+        roots[root] = roots.get(root, 0) + size
+
+    rows = [(m, "have", f"[{note}]" if note else "") for m, _, note in inv.have]
+    rows += [(m, "missing", "") for m in inv.missing]
+    rows += [(m, "franchise", f"<- {label(g.category, g.stems)}  [{reason}: {raw[:90]}]")
+             for m, g, raw, reason in inv.franchise]
+    rows += [(m, "near", f"~ {label(g.category, g.stems)}  ({score:.2f})") for m, g, score in inv.near]
+    rows += [(m, "category", f"<- {label(g.category, g.stems)}") for m, g in inv.category]
+    if not rows:
+        return []
+
+    table = []
+    for media, status, match in rows:
+        per_root = by_title.get((media.category, media.norm), {})
+        library = [size for root, size in per_root.items() if root not in saved]
+        size = sum(library) if library else sum(per_root.values())
+        backup = "-" if not saved else "yes" if saved.intersection(media.roots) else "no"
+        table.append((media.category, status != "missing", -size, media.norm, status, size, backup,
+                      label(media.category, media.names), match))
+
+    lines = [f"-- media ({len(table)}), by category, missing first, then largest first",
+             f"   {'STATUS':9}  {'SIZE':>13}  {'BACKUP':6}  TITLE"]
+    for *_, status, size, backup, title, match in sorted(table):
+        line = f"   {status:9}  {size / BYTES_PER_GB:10.1f} GB  {backup:6}  {title}"
+        lines.append(f"{line}  {match}" if match else line)
+    lines.append("")
+    return lines
 
 
 def scan_magnets(magnets_dir: Path) -> tuple[dict, list, list, list[str]]:
@@ -359,53 +462,46 @@ def label(category: str, names) -> str:
 
 
 def render(inv: Inventory, magnets_dir: Path, roots: list[Root], errors: list[str],
-           stamp: str, show_have: bool) -> list[str]:
-    """Return the report lines. `have` lines are included only when show_have is set."""
-    lines = [f"Media inventory {stamp}", f"Magnets: {magnets_dir}"]
-    lines += [f"Root:    {r.path}" for r in roots]
+           stamp: str, sizes: list, backups: list[Root]) -> list[str]:
+    """Return the report lines; an empty section is omitted."""
+    lines = [
+        f"Media inventory {stamp}",
+        "Summary: "
+        f"have={len(inv.have)} missing={len(inv.missing)} franchise={len(inv.franchise)} "
+        f"near={len(inv.near)} category={len(inv.category)} orphan={len(inv.orphan)} "
+        f"no_link={len(inv.no_link)} duplicate={len(inv.duplicate)} errors={len(errors)}",
+        f"Magnets: {magnets_dir}",
+    ]
+    saved = {r.path for r in backups}
+    lines += [f"{'Backup: ' if r.path in saved else 'Root:   '} {r.path}" for r in roots]
     lines.append("")
 
     def section(title: str, items: list, fmt) -> None:
-        lines.append(f"-- {title} ({len(items)})")
-        lines.extend("   " + fmt(item) for item in items)
-        lines.append("")
+        if items:
+            lines.append(f"-- {title} ({len(items)})")
+            lines.extend("   " + fmt(item) for item in items)
+            lines.append("")
 
-    if show_have:
-        section("have: media with a magnet link", inv.have,
-                lambda p: f"{label(p[0].category, p[0].names)}  [links: {p[1].links}]  [{', '.join(p[0].roots)}]"
-                          + (f"  [{p[2]}]" if p[2] else ""))
-    section("missing: media with no magnet link, reassess the link", inv.missing,
-            lambda m: f"{label(m.category, m.names)}  [{', '.join(m.roots)}]")
-    section("franchise: a magnet link covers the title, review", inv.franchise,
-            lambda p: f"{label(p[0].category, p[0].names)}  <-  {label(p[1].category, p[1].stems)}"
-                      f"  [{p[3]}: {p[2][:90]}]")
-    section("near: similar names, review", inv.near,
-            lambda p: f"{label(p[0].category, p[0].names)}  ~  {label(p[1].category, p[1].stems)}  ({p[2]:.2f})")
-    section("category: the magnet file is in another category, review", inv.category,
-            lambda p: f"{label(p[0].category, p[0].names)}  <-  {label(p[1].category, p[1].stems)}")
+    lines.extend(media_lines(inv, sizes, backups))
     section("orphan: magnet links with no media, review", inv.orphan,
             lambda m: f"{label(m.category, m.stems)}  [links: {m.links}]")
     section("no link: magnet files that hold no link", inv.no_link,
             lambda p: f"{p[0]}/{p[1]}")
     section("duplicate: magnet files with the same normalized name", inv.duplicate,
             lambda m: f"{m.category}: {' | '.join(m.files)}")
+    lines.extend(total_lines(sizes))
     section("errors", errors, lambda e: e)
-    lines.append(
-        "Summary: "
-        f"have={len(inv.have)} missing={len(inv.missing)} franchise={len(inv.franchise)} "
-        f"near={len(inv.near)} category={len(inv.category)} orphan={len(inv.orphan)} "
-        f"no_link={len(inv.no_link)} duplicate={len(inv.duplicate)} errors={len(errors)}")
     return lines
 
 
 def write_report(log_dir: Path, stamp: str, lines: list[str]) -> Path:
-    """Create log_dir, write the lines to a new Media_inventory_<stamp>.txt and return its
+    """Create log_dir, write the lines to a new Inventory_<stamp>.txt and return its
     path. A name already taken by another run gets a -2, -3, ... suffix; no report is
     ever overwritten. Raises OSError when no name up to -99 is free or a write fails."""
     log_dir.mkdir(parents=True, exist_ok=True)
     for attempt in range(1, 100):
         suffix = "" if attempt == 1 else f"-{attempt}"
-        path = log_dir / f"Media_inventory_{stamp}{suffix}.txt"
+        path = log_dir / f"Inventory_{stamp}{suffix}.txt"
         try:
             with open(path, "x", encoding="utf-8") as handle:
                 handle.write("\n".join(lines) + "\n")
@@ -435,10 +531,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="media root with <Category>/<Entry> layout; repeatable")
     parser.add_argument("-N", dest="nas_roots", action="append", default=[],
                         help="media root that must be a mounted share holding entries; repeatable")
+    parser.add_argument("-b", dest="backup_roots", action="append", default=[],
+                        help="backup root, mounted and holding entries; repeatable")
     parser.add_argument("-O", dest="opdir", help="operational directory (required)")
     parser.add_argument("-t", dest="ratio", type=float, default=DEFAULT_NEAR_RATIO,
                         help=f"near-name similarity from 0 to 1 (default {DEFAULT_NEAR_RATIO})")
-    parser.add_argument("-v", dest="verbose", action="store_true", help="print the 'have' section too")
     return parser.parse_args(argv)
 
 
@@ -448,9 +545,11 @@ def main(argv: list[str]) -> int:
         print("ERROR: -t must be above 0 and at most 1.", file=sys.stderr)
         return 1
     video_exts = parse_video_exts(os.environ.get(VIDEO_EXTS_VAR, ""))
+    backups = [Root(Path(r), True, True) for r in args.backup_roots]
     roots = [Root(Path(r), True, True) for r in args.nas_roots] + [Root(Path(r), False, False) for r in args.roots]
+    roots += backups
     if not args.magnets or not args.opdir or not roots or not video_exts:
-        print("ERROR: -m, -O, at least one -r or -N, and VIDEO_EXTS in the environment are required;"
+        print("ERROR: -m, -O, at least one -r, -N or -b, and VIDEO_EXTS in the environment are required;"
               " ./media.sh inventory supplies them.", file=sys.stderr)
         return 1
     magnets_dir = Path(args.magnets)
@@ -466,20 +565,19 @@ def main(argv: list[str]) -> int:
 
     media, media_errors = scan_media(roots, video_exts)
     magnets, no_link, duplicate, magnet_errors = scan_magnets(magnets_dir)
-    errors = media_errors + magnet_errors
+    sizes, size_errors = scan_sizes(roots, video_exts)
+    errors = media_errors + magnet_errors + size_errors
     inv = match_inventory(media, magnets, no_link, duplicate, args.ratio)
 
     now = datetime.datetime.now()
-    report = render(inv, magnets_dir, roots, errors, now.strftime("%Y-%m-%d %H:%M:%S"), True)
-    terminal = render(inv, magnets_dir, roots, errors, now.strftime("%Y-%m-%d %H:%M:%S"), args.verbose)
+    report = render(inv, magnets_dir, roots, errors, now.strftime("%Y-%m-%d %H:%M:%S"), sizes, backups)
     log_dir = opdir / "Logs"
     try:
-        log_path = write_report(log_dir, now.strftime("%Y-%m-%d_%H%M%S"), report)
+        log_path = write_report(log_dir, now.strftime("%Y-%m-%d_%H%M"), report)
     except OSError as exc:
         print(f"ERROR: cannot write a report under {log_dir}: {exc}", file=sys.stderr)
         return 1
-    print("\n".join(terminal))
-    print(f"Report: {log_path}")
+    print(f"Log saved to: {log_path}")
     review = (len(inv.missing) + len(inv.franchise) + len(inv.near) + len(inv.category)
               + len(inv.orphan) + len(inv.no_link) + len(inv.duplicate) + len(errors))
     return 2 if review else 0

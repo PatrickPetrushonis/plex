@@ -21,10 +21,10 @@
 #            share mounted at $NAS_MOUNT. Exits 2 when a file collides or a top-level entry
 #            is not a category folder in the library.
 #   inventory  Runs media_inventory.py: compares the media in the NAS library,
-#            $UNENCODED_DIR, $INPUT_DIR and $ARCHIVE_DIR with the magnet files in
-#            $MAGNETS_DIR and writes a report to $OUTPUT_DIR/Logs: media with links, media
-#            without links, links without media. It only reads, so -n is refused.
-#            Everything after "inventory" goes to media_inventory.py: -t RATIO, -v, and
+#            $UNENCODED_DIR, $INPUT_DIR, $ARCHIVE_DIR and $BACKUP_DIR with the magnet files
+#            in $MAGNETS_DIR and writes a report to $OUTPUT_DIR/Logs: media with links, media
+#            without links, links without media, library titles with no backup, sizes. It only reads, so -n is refused.
+#            Everything after "inventory" goes to media_inventory.py: -t RATIO and
 #            more -r roots. Needs the share mounted at $NAS_MOUNT, and
 #            $NAS_LIBRARY_DIR equal to $NAS_MOUNT.
 #   magnet   Runs media_magnet.py: writes the magnet link of an added torrent to
@@ -137,7 +137,7 @@ case "$COMMAND" in
         }
         # -O puts the report in $OUTPUT_DIR/Logs beside the stage and prod logs.
         VIDEO_EXTS="$VIDEO_EXTS" ./media_inventory.py -m "$MAGNETS_DIR" -O "$OUTPUT_DIR" \
-            -N "$NAS_MOUNT" -r "$UNENCODED_DIR" -r "$INPUT_DIR" -r "$ARCHIVE_DIR" \
+            -N "$NAS_MOUNT" -r "$UNENCODED_DIR" -r "$INPUT_DIR" -r "$ARCHIVE_DIR" -b "$BACKUP_DIR" \
             ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
         ;;
     magnet)
