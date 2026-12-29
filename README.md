@@ -20,6 +20,7 @@ plex/
     ├── media_categories.sh         Shared: the eight category folders the holding and input directories are sorted into (read by media_ingest.sh and media_release.sh)
     ├── media_classify.py           Chooses a category folder for one ingested entry: series or movie, animation or live action, short, series movie (called by media_ingest.sh)
     ├── media_release.sh            Moves held entries from the holding directory to the encoder's input directory (called by media.sh; can also be run standalone)
+    ├── media_magnet.py             Records the magnet link of a torrent added to qBittorrent (called by media.sh)
     ├── media_inventory.py          Compares the media on disk with the saved magnet links: media with links, media without, links without media; read-only (called by media.sh; needs the arguments it passes)
     ├── media_stage.sh              Moves encoded files from the local encoded directory to the NAS staging directory, category by category, with copy verification (called by media.sh; can also be run standalone)
     ├── media_progress.sh           Shared: the spinner, elapsed time and runtime helpers (sourced by the media scripts and `plex_labels.sh`)
@@ -100,7 +101,7 @@ Runs `shellcheck -x` on every `.sh` file under `scripts/` (installing shellcheck
 |---|---|---|---|
 | Ingest | `media.sh ingest` | `$DOWNLOADS_INPUT_DIR` (`$DOWNLOADS_BASE/Complete`) | Renames in place, then sorts entries into category folders under `$UNENCODED_DIR` (`$VIDEOS_BASE/unencoded`), the holding directory |
 | Release | `media.sh release` | `$UNENCODED_DIR` (`Category/Entry`) | `$INPUT_DIR` (`$VIDEOS_BASE/input`), keeping the category folder |
-| Encode | `media.sh encode` | `$INPUT_DIR` | `$OUTPUT_DIR` (`.tmp` files and logs), then `$ARCHIVE_DIR` (`encoded`, from `-M`) and `$BACKUP_DIR` (`backup`, the sources, from `-A`) |
+| Encode | `media.sh encode` | `$INPUT_DIR` | `$OUTPUT_DIR` (`.tmp` files and logs), then `$ARCHIVE_DIR` (`encoded`, from `-M`) and `$BACKUP_DIR` (`$BACKUP_BASE`, the sources, from `-A`) |
 | Stage | `media.sh stage` | `$ARCHIVE_DIR` | `$NAS_STAGE_DIR` (`$NAS_MOUNT/#staging`), then removes the local copy |
 | Prod | `media.sh prod` | `$NAS_STAGE_DIR` | `$NAS_LIBRARY_DIR` (`$NAS_MOUNT`, into its category folders) |
 
@@ -208,15 +209,24 @@ source ~/.config/plex_env               # once per shell, unless ~/.profile sour
 
 See [Plex labels](#plex-labels-age-and-target) for the rules, the inputs and each stage on its own.
 
+### Record magnet links (qBittorrent hook)
+
+Set qBittorrent's "Run external program on torrent added" to:
+
+```
+/path/to/scripts/media.sh magnet -- "%N" "%I" "%J" "%K"
+```
+
+The torrent name is looked up on TMDB and the link is added to `$MAGNETS_DIR/<Category>/<Title>.md`. A title that cannot be placed goes to `$MAGNETS_DIR/#review/`. A hash already recorded is skipped. The log is `$DOWNLOADS_BASE/Logs/Magnet.log`. `media.sh magnet -n -- NAME HASH` prints the target and writes nothing.
+
 ### 8. Compare the media with the saved magnet links (optional, read-only)
 
 ```bash
 cd scripts
-./media.sh inventory        # summary and every review section; the full report goes to $OUTPUT_DIR/Logs
-./media.sh inventory -v     # also lists the media that has a link
+./media.sh inventory        # writes the report to $OUTPUT_DIR/Logs and prints its path
 ```
 
-Compares the titles in the NAS library, `$UNENCODED_DIR`, `$INPUT_DIR` and `$ARCHIVE_DIR` with the magnet files in `$MAGNETS_DIR` (`<Category>/<Name>.md`, mirroring the library's `<Category>/<Title>`). It reports the media that has a link, the media with no link (reassess the link) and the links with no media (review). A magnet file can cover a movie, a franchise, a series or a season. See [`media_inventory.py`](#media_inventorypy).
+Compares the titles in the NAS library, `$UNENCODED_DIR`, `$INPUT_DIR`, `$ARCHIVE_DIR` and `$BACKUP_DIR` with the magnet files in `$MAGNETS_DIR` (`<Category>/<Name>.md`, mirroring the library's `<Category>/<Title>`). It reports the media that has a link, the media with no link (reassess the link) and the links with no media (review). A magnet file can cover a movie, a franchise, a series or a season. The report also lists library titles with no backup entry and the size of each category and title. See [`media_inventory.py`](#media_inventorypy).
 
 ---
 
@@ -230,9 +240,10 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `INPUT_DIR` | `$VIDEOS_BASE/input` | `media_encode.sh` positional arg |
 | `OUTPUT_DIR` | `$VIDEOS_BASE/output` | `media_encode.sh` `-o` (via `ENCODER_ARGS`) |
 | `ARCHIVE_DIR` | `$VIDEOS_BASE/encoded` | `media_encode.sh` `-M` (via `ENCODER_ARGS`); `media_stage.sh` source directory (positional arg) |
-| `BACKUP_DIR` | `$VIDEOS_BASE/backup` | `media_encode.sh` `-A` (via `ENCODER_ARGS`) |
+| `BACKUP_BASE` | `$HOME/backup/videos` | `BACKUP_DIR` and `MAGNETS_DIR` |
+| `BACKUP_DIR` | `$BACKUP_BASE` | `media_encode.sh` `-A` (via `ENCODER_ARGS`) |
 | `UNENCODED_DIR` | `$VIDEOS_BASE/unencoded` | `media_ingest.sh` holding directory (positional arg); `media_release.sh` `-S` |
-| `MAGNETS_DIR` | `$VIDEOS_BASE/#magnets` | `media_inventory.py` `-m` (the magnet files, `<Category>/<Name>.md`) |
+| `MAGNETS_DIR` | `$BACKUP_BASE/#magnets` | `media_inventory.py` `-m` (the magnet files, `<Category>/<Name>.md`) |
 | `CRF` | `20` | `media_encode.sh` `-c` (via `ENCODER_ARGS`) |
 | `PRESET` | `slow` | `media_encode.sh` `-p` (via `ENCODER_ARGS`) |
 | `TUNE` | empty | `media_encode.sh` `-T` (via `ENCODER_ARGS`, only when set) |
@@ -245,7 +256,7 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `NAS_LIBRARY_DIR` | `$NAS_MOUNT` | `media_prod.sh` positional arg (the destination) |
 | `STAGE_SETTLE_SECONDS` | `60` | `media_stage.sh` `-w` |
 
-No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh stage` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS`, `MAX_OUTPUT_GB` and `STAGE_SETTLE_SECONDS` take overrides at call time.
+No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh stage` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `BACKUP_BASE`, `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS`, `MAX_OUTPUT_GB` and `STAGE_SETTLE_SECONDS` take overrides at call time.
 
 `config.sh` does not set the maximum output height. The encoder's `-H` flag does (default 1080), so `media.sh` always uses 1080; call `media_encode.sh` directly to change it.
 
@@ -504,17 +515,26 @@ Known limitation: the rename is atomic only if the NAS performs it as one operat
 
 ## `media_inventory.py`
 
-Compares the media on disk with the saved magnet links. It takes `-m <magnets_dir> -O <opdir>`, at least one root as `-r <dir>` (a local root) or `-N <dir>` (a root on a mounted share), and `VIDEO_EXTS` in the environment. `media.sh inventory` supplies all of them from `config.sh` and `video_exts.sh`, so the script holds no paths of its own. Options after `inventory` go to the script: `-t RATIO`, `-v` and more `-r` roots.
+Compares the media on disk with the saved magnet links. It takes `-m <magnets_dir> -O <opdir>`, at least one root as `-r <dir>` (a local root) or `-N <dir>` (a root on a mounted share), and `VIDEO_EXTS` in the environment. `media.sh inventory` supplies all of them from `config.sh` and `video_exts.sh`, so the script holds no paths of its own. Options after `inventory` go to the script: `-t RATIO` and more `-r` roots.
 
-Every root and the magnets directory share one layout: `<Category>/<Entry>` in a root, `<Category>/<Name>.md` in the magnets directory. An entry is a movie or series folder or a loose video file; a magnet file holds one or more `magnet:?` links. Titles are compared by a normalized name: case, accents, punctuation, a trailing `(YYYY)`, `{...}` and `[...]` groups, `&` versus `and`, the number words one to twenty versus digits and a leading `the`, `a` or `an` do not matter, and `+` reads as `plus`. Names that start with `.`, `#` or `@` are skipped, so `#archive`, `#staging` and `@eaDir` never count.
+Every root and the magnets directory share one layout: `<Category>/<Entry>` in a root, `<Category>/<Name>.md` in the magnets directory. An entry is a movie or series folder or a loose video file; a magnet file holds one or more `magnet:?` links. Titles are compared by a normalized name: case, accents, punctuation, a trailing `(YYYY)`, `{...}` and `[...]` groups, `&` versus `and`, the number words one to twenty versus digits and a leading `the`, `a` or `an` do not matter, and `+` reads as `plus`. Names that start with `.`, `#` or `@` are skipped, so `#archive`, `#staging` and `@eaDir` never count; neither does `lost+found`. `-b <dir>` names a backup root, which must be mounted.
 
-Report sections:
+The report opens with the summary line and omits empty sections. The `media` section holds one line per title, by category, `missing` first and then largest first, with these columns:
 
-- **have.** The title's name matches a magnet file that holds a link, or a link of a magnet file already paired with another title names it too (listed with `shared link`). The terminal omits this section unless `-v` is set; the report file always holds it.
+- `STATUS`: one of the values below; a `franchise`, `near` or `category` line ends with the matching magnet file.
+- `SIZE`: the title's size in the `-r` and `-N` roots, or in the backup when it is only there.
+- `BACKUP`: `yes` or `no` for an entry of that category and name in a `-b` root, `-` without `-b`; it does not affect the exit code.
+
+Status values:
+
+- **have.** The title's name matches a magnet file that holds a link, or a link of a magnet file already paired with another title names it too (listed with `shared link`).
 - **missing.** No magnet file matches: reassess the link.
 - **franchise.** No exact match, but a magnet file with no title of its own covers the title: review. A link name (`dn=`) in the same category covers a title when it starts with the title's name, or contains it and the title has at least three words. A magnet file whose name starts the title's name and whose link name holds a collection word (`collection`, `trilogy`, `saga` and similar) covers it too.
 - **near.** No exact match, but a magnet file name is similar (ratio of at least `-t`, default 0.85): review.
 - **category.** The same name exists as a magnet file in another category: review.
+
+The other sections are these, followed by sizes per root and category and any errors:
+
 - **orphan.** A magnet file no title matches: review.
 - **no link.** A magnet file that holds no `magnet:?` link; it matches nothing.
 - **duplicate.** Two magnet files in one category normalize to the same name.
@@ -522,7 +542,7 @@ Report sections:
 - **Mount check.** A `-N` root must be a mount point holding at least one category folder, or the run ends with exit 1 before any work, so an unmounted share is never reported as an empty library. `media.sh inventory` passes `$NAS_MOUNT` and requires `$NAS_LIBRARY_DIR` to equal it.
 - **Read-only.** The script reads the roots and the magnets directory and writes one file. It takes no lock and has no dry run, so `media.sh inventory` refuses `-n`; two runs at once write two reports. It refuses to run as root.
 
-A run writes `OPDIR/Logs/Media_inventory_<date>_<time>.txt`; a name already taken gets a `-2`, `-3`, ... suffix and no report is overwritten. Exit codes: `0` no review item; `1` a missing option or `VIDEO_EXTS`, a missing or unmounted root, an empty share or a failed write; `2` at least one missing, franchise, near, category, orphan, no link or duplicate item, or a path that could not be read.
+A run writes `OPDIR/Logs/Inventory_<date>_<time>.txt`; a name already taken gets a `-2`, `-3`, ... suffix and no report is overwritten. Exit codes: `0` no review item; `1` a missing option or `VIDEO_EXTS`, a missing or unmounted root, an empty share or a failed write; `2` at least one missing, franchise, near, category, orphan, no link or duplicate item, or a path that could not be read.
 
 Known limitation: a series folder counts as having a link when any magnet file matches its name, so a magnet file that covers only some of its seasons is not detected.
 
