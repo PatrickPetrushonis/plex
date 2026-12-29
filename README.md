@@ -101,7 +101,7 @@ Runs `shellcheck -x` on every `.sh` file under `scripts/` (installing shellcheck
 |---|---|---|---|
 | Ingest | `media.sh ingest` | `$DOWNLOADS_INPUT_DIR` (`$DOWNLOADS_BASE/Complete`) | Renames in place, then sorts entries into category folders under `$UNENCODED_DIR` (`$VIDEOS_BASE/unencoded`), the holding directory |
 | Release | `media.sh release` | `$UNENCODED_DIR` (`Category/Entry`) | `$INPUT_DIR` (`$VIDEOS_BASE/input`), keeping the category folder |
-| Encode | `media.sh encode` | `$INPUT_DIR` | `$OUTPUT_DIR` (`.tmp` files and logs), then `$ARCHIVE_DIR` (`encoded`, from `-M`) and `$BACKUP_DIR` (`$BACKUP_BASE`, the sources, from `-A`) |
+| Encode | `media.sh encode` | `$INPUT_DIR` | `$OUTPUT_DIR` (`.tmp` files and logs), then `$ARCHIVE_DIR` (`encoded`, from `-M`) and `$BACKUP_DIR` (`$BACKUP_BASE`, the sources, from `-A`) or `$OVERFLOW_DIR` (a title that does not fit, from `-V`) |
 | Stage | `media.sh stage` | `$ARCHIVE_DIR` | `$NAS_STAGE_DIR` (`$NAS_MOUNT/#staging`), then removes the local copy |
 | Prod | `media.sh prod` | `$NAS_STAGE_DIR` | `$NAS_LIBRARY_DIR` (`$NAS_MOUNT`, into its category folders) |
 
@@ -226,7 +226,7 @@ cd scripts
 ./media.sh inventory        # writes the report to $OUTPUT_DIR/Logs and prints its path
 ```
 
-Compares the titles in the NAS library, `$UNENCODED_DIR`, `$INPUT_DIR`, `$ARCHIVE_DIR` and `$BACKUP_DIR` with the magnet files in `$MAGNETS_DIR` (`<Category>/<Name>.md`, mirroring the library's `<Category>/<Title>`). It reports the media that has a link, the media with no link (reassess the link) and the links with no media (review). A magnet file can cover a movie, a franchise, a series or a season. The report also lists library titles with no backup entry and the size of each category and title. See [`media_inventory.py`](#media_inventorypy).
+Compares the titles in the NAS library, `$UNENCODED_DIR`, `$INPUT_DIR`, `$ARCHIVE_DIR`, `$BACKUP_DIR` and `$OVERFLOW_DIR` with the magnet files in `$MAGNETS_DIR` (`<Category>/<Name>.md`, mirroring the library's `<Category>/<Title>`). It reports the media that has a link, the media with no link (reassess the link) and the links with no media (review). A magnet file can cover a movie, a franchise, a series or a season. The report also lists library titles with no backup entry and the size of each category and title. See [`media_inventory.py`](#media_inventorypy).
 
 ---
 
@@ -242,6 +242,7 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `ARCHIVE_DIR` | `$VIDEOS_BASE/encoded` | `media_encode.sh` `-M` (via `ENCODER_ARGS`); `media_stage.sh` source directory (positional arg) |
 | `BACKUP_BASE` | `$HOME/backup/videos` | `BACKUP_DIR` and `MAGNETS_DIR` |
 | `BACKUP_DIR` | `$BACKUP_BASE` | `media_encode.sh` `-A` (via `ENCODER_ARGS`) |
+| `OVERFLOW_DIR` | `$BACKUP_BASE/#overflow` | `media_encode.sh` `-V`, `media_inventory.py` `-B` |
 | `UNENCODED_DIR` | `$VIDEOS_BASE/unencoded` | `media_ingest.sh` holding directory (positional arg); `media_release.sh` `-S` |
 | `MAGNETS_DIR` | `$BACKUP_BASE/#magnets` | `media_inventory.py` `-m` (the magnet files, `<Category>/<Name>.md`) |
 | `CRF` | `20` | `media_encode.sh` `-c` (via `ENCODER_ARGS`) |
@@ -256,7 +257,7 @@ Defines three independent variable groups: the video-library pipeline (from `VID
 | `NAS_LIBRARY_DIR` | `$NAS_MOUNT` | `media_prod.sh` positional arg (the destination) |
 | `STAGE_SETTLE_SECONDS` | `60` | `media_stage.sh` `-w` |
 
-No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh stage` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `BACKUP_BASE`, `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS`, `MAX_OUTPUT_GB` and `STAGE_SETTLE_SECONDS` take overrides at call time.
+No paths or usernames are hardcoded — everything derives from `$HOME` unless overridden. `ENCODER_ARGS` is a prebuilt array (`-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR" -V "$OVERFLOW_DIR"`, plus `-T "$TUNE"` when `TUNE` is set) that `media.sh encode` splices in ahead of `$INPUT_DIR`; there is no equivalent prebuilt array for rename, ingest or release, since each needs only the raw directory values passed directly. `media.sh release` and `media.sh stage` pass `-O "$OUTPUT_DIR"`, so their logs sit beside the encoder's. `BACKUP_BASE`, `NAS_MOUNT`, `CRF`, `PRESET`, `TUNE`, `MAX_COPY_KBPS`, `MAX_OUTPUT_GB` and `STAGE_SETTLE_SECONDS` take overrides at call time.
 
 `config.sh` does not set the maximum output height. The encoder's `-H` flag does (default 1080), so `media.sh` always uses 1080; call `media_encode.sh` directly to change it.
 
@@ -378,6 +379,10 @@ Two-pass runs the decode, scale and tone-map chain twice, so a file over the lim
 - **Dolby Vision configuration record.** A source's Dolby Vision record is carried onto an encoded output by ffmpeg 6.1.1 (a libx264 output with one was observed), and no verified method strips it at encode time. The script warns when a source or an output carries one. Whether the record alone prevents Roku playback is untested.
 - **Mislabelled SDR.** A source with SDR pixels wrongly tagged PQ is tone-mapped like an HDR source, because the tag is the only machine-readable signal.
 - **Existing HDR-sourced outputs.** An output encoded without tone-mapping from an HDR source holds PQ-coded pixels. Re-encode it from the source; a tag rewrite makes it play but leaves the picture misdescribed.
+
+### Backup overflow
+
+`-V PATH` gives `-A` a second destination. A source moves under `-A` when the drive holding its destination folder has room for the whole source folder `<Category>/<Title>` and keeps 4 GiB free; on a mergerfs pool that drive is the branch holding the folder, not the pool total. Otherwise it moves under `-V` with the same relative path, and so does every later file of a title that `-V` already holds. When neither has room the source stays in place and the log records `BACKUP FAILED (no room)`. To bring a title back, move its folder from the overflow to the backup.
 
 ### Multi-part movies (CD1/CD2)
 
@@ -517,13 +522,13 @@ Known limitation: the rename is atomic only if the NAS performs it as one operat
 
 Compares the media on disk with the saved magnet links. It takes `-m <magnets_dir> -O <opdir>`, at least one root as `-r <dir>` (a local root) or `-N <dir>` (a root on a mounted share), and `VIDEO_EXTS` in the environment. `media.sh inventory` supplies all of them from `config.sh` and `video_exts.sh`, so the script holds no paths of its own. Options after `inventory` go to the script: `-t RATIO` and more `-r` roots.
 
-Every root and the magnets directory share one layout: `<Category>/<Entry>` in a root, `<Category>/<Name>.md` in the magnets directory. An entry is a movie or series folder or a loose video file; a magnet file holds one or more `magnet:?` links. Titles are compared by a normalized name: case, accents, punctuation, a trailing `(YYYY)`, `{...}` and `[...]` groups, `&` versus `and`, the number words one to twenty versus digits and a leading `the`, `a` or `an` do not matter, and `+` reads as `plus`. Names that start with `.`, `#` or `@` are skipped, so `#archive`, `#staging` and `@eaDir` never count; neither does `lost+found`. `-b <dir>` names a backup root, which must be mounted.
+Every root and the magnets directory share one layout: `<Category>/<Entry>` in a root, `<Category>/<Name>.md` in the magnets directory. An entry is a movie or series folder or a loose video file; a magnet file holds one or more `magnet:?` links. Titles are compared by a normalized name: case, accents, punctuation, a trailing `(YYYY)`, `{...}` and `[...]` groups, `&` versus `and`, the number words one to twenty versus digits and a leading `the`, `a` or `an` do not matter, and `+` reads as `plus`. Names that start with `.`, `#` or `@` are skipped, so `#archive`, `#staging` and `@eaDir` never count; neither does `lost+found`. `-b <dir>` names a backup root, which must be mounted; `-B <dir>` names a backup folder that need not be a mount point.
 
 The report opens with the summary line and omits empty sections. The `media` section holds one line per title, by category, `missing` first and then largest first, with these columns:
 
 - `STATUS`: one of the values below; a `franchise`, `near` or `category` line ends with the matching magnet file.
 - `SIZE`: the title's size in the `-r` and `-N` roots, or in the backup when it is only there.
-- `BACKUP`: `yes` or `no` for an entry of that category and name in a `-b` root, `-` without `-b`; it does not affect the exit code.
+- `BACKUP`: `yes` or `no` for an entry of that category and name in a `-b` or `-B` root, `-` without either; it does not affect the exit code.
 
 Status values:
 

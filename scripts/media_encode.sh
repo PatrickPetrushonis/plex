@@ -33,6 +33,8 @@
 #   -M PATH         After encode: cp output to this path (a local staging directory or a NAS/SMB mount), verify size, remove original
 #   -A PATH         After encode: mv source input and its muxed sidecar subtitle files to this
 #                   path, mirroring directory structure (flat by file name for file and glob inputs)
+#   -V PATH         Overflow for -A: a title that does not fit on the drive holding its -A
+#                   folder moves under this path instead (see Notes)
 #   -S MODE         Subtitle delivery (default: @DEFAULT_SUB_MODE@): embed muxes subtitles into
 #                   the output; sidecar extracts text subtitle tracks and writes input
 #                   sidecars next to the output as Plex-named files (see Notes)
@@ -152,6 +154,10 @@
 #   * -A uses mv; source is only moved after a successful encode and archive. If
 #     a sidecar move fails, the source video stays in place with its remaining
 #     sidecars. A backup destination that already exists is never overwritten
+#   * With -V, -A needs the size of the title's source folder (<Category>/<Title>) plus
+#     4 GiB free on the drive that takes it (the mergerfs branch holding the deepest
+#     existing destination folder). Otherwise, or when -V already holds the title, its
+#     files move under -V. When neither has room the source stays in place
 #   * Both -M and -A mirror the same relative directory structure as the output
 #   * HEVC sources are always re-encoded to x264 and logged with the source codec label;
 #     the output can be larger than the source, and the post-encode size check
@@ -196,6 +202,9 @@ DISK_WARN_BYTES=$(( 10 * 1024 * 1024 * 1024 ))  # 10 GB
 PROBE_SIZE="10M"    # -P: analyzeduration / probesize passed to ffmpeg
 ARCHIVE_DIR=""      # -M: cp output here after encode (cross-device safe)
 BACKUP_DIR=""       # -A: mv source input here after encode
+OVERFLOW_DIR=""     # -V: -A destination for a title that does not fit under BACKUP_DIR
+# Bytes left free on a backup drive; the value of the pool's mergerfs minfreespace.
+BACKUP_RESERVE_BYTES=4294967295
 SUB_MODE_CHOICES=(embed sidecar)   # valid -S values
 DEFAULT_SUB_MODE="embed"           # subtitle delivery when -S is not given: one of SUB_MODE_CHOICES
 SUB_MODE="$DEFAULT_SUB_MODE"       # -S: set from the option, validated in validate_params
@@ -228,7 +237,7 @@ usage() {
 }
 
 # -- Arg parsing -------------------------------------------------------------------
-while getopts ":o:c:p:T:K:X:b:H:f:l:a:e:L:M:A:S:d:P:rFJnsh" opt; do
+while getopts ":o:c:p:T:K:X:b:H:f:l:a:e:L:M:A:V:S:d:P:rFJnsh" opt; do
     case $opt in
         o) OUTPUT_DIR="$OPTARG" ;;
         c) CRF="$OPTARG" ;;
@@ -247,6 +256,7 @@ while getopts ":o:c:p:T:K:X:b:H:f:l:a:e:L:M:A:S:d:P:rFJnsh" opt; do
         P) PROBE_SIZE="$OPTARG" ;;
         M) ARCHIVE_DIR="$OPTARG" ;;
         A) BACKUP_DIR="$OPTARG" ;;
+        V) OVERFLOW_DIR="$OPTARG" ;;
         S) SUB_MODE="$OPTARG" ;;
         r) RECURSE=1 ;;
         F) FLAT_OUTPUT=1 ;;
@@ -314,6 +324,11 @@ validate_params() {
 
     if ! [[ "$DISK_WARN_BYTES" =~ ^[0-9]+$ ]]; then
         echo "ERROR: Disk threshold (-d) must be a positive integer in bytes (got: $DISK_WARN_BYTES)" >&2
+        (( errors++ )) || true
+    fi
+
+    if [[ -n "$OVERFLOW_DIR" && -z "$BACKUP_DIR" ]]; then
+        echo "ERROR: -V needs -A" >&2
         (( errors++ )) || true
     fi
 
@@ -459,6 +474,7 @@ fi
     echo "Logs:    $LOG_DIR"
     [[ -n "$ARCHIVE_DIR" ]] && echo "Archive: $ARCHIVE_DIR"
     [[ -n "$BACKUP_DIR"  ]] && echo "Backup:  $BACKUP_DIR"
+    [[ -n "$OVERFLOW_DIR" ]] && echo "Overflow: $OVERFLOW_DIR"
     printf 'Args:    %s\n' "$*"
     echo "------------------------------------------"
     echo " Settings"
@@ -1043,6 +1059,63 @@ backup_dest_path() {
     echo "${DEST_BASE}/${REL}"
 }
 
+# Returns 0 when SRC already has a destination under BACKUP_DIR or OVERFLOW_DIR.
+backup_exists() {
+    local SRC="$1" ROOT="$2"
+    [[ -e "$(backup_dest_path "$SRC" "$ROOT" "$BACKUP_DIR")" ]] && return 0
+    [[ -n "$OVERFLOW_DIR" && -e "$(backup_dest_path "$SRC" "$ROOT" "$OVERFLOW_DIR")" ]]
+}
+
+# Echoes the bytes free for a new file under DIR: on the emptiest mergerfs branch
+# holding DIR's deepest existing folder, or on that folder's own filesystem.
+# Returns non-zero when that cannot be read.
+backup_free_bytes() {
+    python3 -I -c '
+import os, shutil, sys
+path = os.path.abspath(sys.argv[1])
+while not os.path.isdir(path):
+    path = os.path.dirname(path)
+try:
+    paths = [p for p in os.getxattr(path, "user.mergerfs.allpaths").split(b"\0") if p]
+except OSError:
+    paths = []
+print(max(shutil.disk_usage(p).free for p in paths or [path]))
+' "$1"
+}
+
+# Sets BACKUP_TARGET to the directory -A moves this title into: BACKUP_DIR, or
+# OVERFLOW_DIR when the title is already there or does not fit. Args: scan root,
+# then every file about to move. The title is <Category>/<Title> under ROOT; for
+# a file outside such a folder it is the files given. Returns 1, with
+# BACKUP_TARGET empty, when neither directory has room or a size cannot be read.
+choose_backup_target() {
+    local ROOT="$1"; shift
+    local REL TITLE="" NEED FREE BASE
+    BACKUP_TARGET=""
+    if [[ -z "$OVERFLOW_DIR" ]]; then
+        BACKUP_TARGET="$BACKUP_DIR"
+        return 0
+    fi
+    if [[ -n "$ROOT" ]]; then
+        REL="${1#"${ROOT}"/}"
+        [[ "$REL" == */*/* ]] && TITLE="$(cut -d/ -f1,2 <<< "$REL")"
+    fi
+    if [[ -n "$TITLE" ]]; then
+        NEED="$(du -sb -- "${ROOT}/${TITLE}" | cut -f1)" || return 1
+    else
+        NEED="$(stat -c %s -- "$@" | awk '{ n += $1 } END { printf "%.0f\n", n }')" || return 1
+    fi
+    for BASE in "$BACKUP_DIR" "$OVERFLOW_DIR"; do
+        [[ "$BASE" == "$BACKUP_DIR" && -n "$TITLE" && -d "${OVERFLOW_DIR}/${TITLE}" ]] && continue
+        FREE="$(backup_free_bytes "$(dirname -- "$(backup_dest_path "$1" "$ROOT" "$BASE")")")" || return 1
+        if (( FREE - NEED >= BACKUP_RESERVE_BYTES )); then
+            BACKUP_TARGET="$BASE"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Moves SRC under DEST_BASE, mirroring its path relative to ROOT (flat by file
 # name when ROOT is empty). Refuses to overwrite an existing destination.
 # LABEL ("" or " (sidecar)") is appended to messages. Returns 0 on success, 1
@@ -1054,7 +1127,7 @@ move_into_backup() {
     DEST="$(backup_dest_path "$SRC" "$ROOT" "$DEST_BASE")"
     DEST_DIR="$(dirname "$DEST")"
 
-    if [[ -e "$DEST" ]]; then
+    if backup_exists "$SRC" "$ROOT"; then
         echo " WARNING: backup destination already exists, not overwriting${LABEL}: $DEST" >&2
         log "BACKUP FAILED (destination exists)${LABEL}: $SRC"
         return 1
@@ -1165,7 +1238,7 @@ discover_nfo_files() {
         REL="${FINAL#"${OUTPUT_DIR}"/}"
         if [[ -e "$FINAL" ]] \
             || { [[ -n "$ARCHIVE_DIR" ]] && [[ -e "${ARCHIVE_DIR}/${REL}" ]]; } \
-            || { [[ -n "$BACKUP_DIR" ]] && [[ -e "$(backup_dest_path "$SRC" "$ROOT" "$BACKUP_DIR")" ]]; }; then
+            || { [[ -n "$BACKUP_DIR" ]] && backup_exists "$SRC" "$ROOT"; }; then
             echo " NFO: $(basename -- "$SRC") is already in the output, archive or backup, left in the source" >&2
             continue
         fi
@@ -1496,7 +1569,7 @@ discard_encode_artifacts() {
 # output and then the video to ARCHIVE_DIR, the video only if every sidecar was
 # archived. With -A set and no archive failure, moves the muxed sidecar
 # subtitles and then the source video, or every part of a merged set, into
-# BACKUP_DIR; a merged set moves nothing when the backup destination of any part
+# BACKUP_DIR or OVERFLOW_DIR (choose_backup_target); a merged set moves nothing when the backup destination of any part
 # already exists. Args: input video (part 1 of a merged set),
 # output video, scan root (empty for a file or glob input), then the names of
 # the sidecar job array ("STRIP<TAB>TMP<TAB>FINAL" lines) and the sidecar
@@ -1524,18 +1597,27 @@ finish_outputs() {
         echo " WARNING: archive failed; source and sidecars left in place, output kept at $OUTPUT" >&2
         log "BACKUP SKIPPED (archive failed): $(basename "$INPUT")"
     elif [[ -n "$BACKUP_DIR" ]]; then
-        local _part _taken=""
+        local _part _taken="" _line _lang _type _path
+        local -a _moving=("${CURRENT_PARTS[@]}")
+        for _line in "${_FO_EXTSUB[@]+"${_FO_EXTSUB[@]}"}"; do
+            read -r _lang _type _path <<< "$_line"
+            _moving+=("$_path")
+            [[ "$_path" != *.idx ]] || _moving+=("${_path%.idx}.sub")
+        done
         if (( ${#CURRENT_PARTS[@]} > 1 )); then
             for _part in "${CURRENT_PARTS[@]}"; do
-                [[ -e "$(backup_dest_path "$_part" "$ROOT" "$BACKUP_DIR")" ]] && _taken="$_part"
+                backup_exists "$_part" "$ROOT" && _taken="$_part"
             done
         fi
         if [[ -n "$_taken" ]]; then
             echo " WARNING: backup destination already exists for $(basename -- "$_taken"); no part or sidecar moved" >&2
             log "BACKUP SKIPPED (destination exists): $(basename "$_taken")"
-        elif backup_sidecar_subs "${_FO_EXTSUB[@]+"${_FO_EXTSUB[@]}"}" "$ROOT" "$BACKUP_DIR"; then
+        elif ! choose_backup_target "$ROOT" "${_moving[@]}"; then
+            echo " WARNING: no room in backup or overflow; source left in place: $(basename -- "$INPUT")" >&2
+            log "BACKUP FAILED (no room): $INPUT"
+        elif backup_sidecar_subs "${_FO_EXTSUB[@]+"${_FO_EXTSUB[@]}"}" "$ROOT" "$BACKUP_TARGET"; then
             for _part in "${CURRENT_PARTS[@]}"; do
-                backup_input "$_part" "$ROOT" "$BACKUP_DIR" || true
+                backup_input "$_part" "$ROOT" "$BACKUP_TARGET" || true
             done
         else
             echo " WARNING: a sidecar move failed; source video left in place with its remaining sidecars" >&2

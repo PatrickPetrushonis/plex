@@ -29,6 +29,9 @@ INPUT_DIR="$VIDEOS_BASE/input"
 OUTPUT_DIR="$VIDEOS_BASE/output"
 ARCHIVE_DIR="$VIDEOS_BASE/encoded"
 BACKUP_DIR="$BACKUP_BASE"
+# Where media_encode.sh -A moves a title that does not fit on the drive holding its
+# folder under $BACKUP_DIR.
+OVERFLOW_DIR="$BACKUP_BASE/#overflow"
 UNENCODED_DIR="$VIDEOS_BASE/unencoded"
 # Magnet files, <Category>/<Name>.md, that media_inventory.py compares with the media.
 MAGNETS_DIR="$BACKUP_BASE/#magnets"
@@ -61,5 +64,5 @@ MAX_OUTPUT_GB="${MAX_OUTPUT_GB:-10}"
 # so a copy media_encode.sh -M is still writing is not picked up; 0 skips the check.
 STAGE_SETTLE_SECONDS="${STAGE_SETTLE_SECONDS:-60}"
 
-ENCODER_ARGS=(-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR")
+ENCODER_ARGS=(-r -s -c "$CRF" -p "$PRESET" -K "$MAX_COPY_KBPS" -X "$MAX_OUTPUT_GB" -o "$OUTPUT_DIR" -M "$ARCHIVE_DIR" -A "$BACKUP_DIR" -V "$OVERFLOW_DIR")
 [[ -z "$TUNE" ]] || ENCODER_ARGS+=(-T "$TUNE")

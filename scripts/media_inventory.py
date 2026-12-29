@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # media_inventory.py: Compare the media on disk with the saved magnet links.
 #
-# Usage:  ./media_inventory.py -m MAGNETS_DIR -O DIR [-r ROOT]... [-N NAS_ROOT]... [-b BACKUP]... [-t RATIO]
+# Usage:  ./media_inventory.py -m MAGNETS_DIR -O DIR [-r ROOT]... [-N NAS_ROOT]... [-b BACKUP]... [-B BACKUP_DIR]... [-t RATIO]
 #         VIDEO_EXTS="mp4|mkv|..." in the environment; ./media.sh inventory sets everything
 #
 # Every media root and the magnets directory share one layout: <Category>/<Entry>
@@ -40,14 +40,15 @@
 #   category    the same name exists as a magnet file in another category; review
 #
 # SIZE is the title's bytes in the -r and -N roots, or in the -b roots when it is only
-# there (GB is 1,000,000,000 bytes). BACKUP is "yes" when a -b root has an entry of that
+# there (GB is 1,000,000,000 bytes). BACKUP is "yes" when a -b or -B root has an entry of that
 # category and name, "no" when none has, "-" without -b; seasons and files are not
 # compared, and it does not affect the exit code.
 #
 # Media roots (each read-only): -r names a local root and -N a root on a mounted NAS
 # share, which must be a mount point holding at least one category folder, so an
 # unmounted share is never read as an empty library. -b names a backup root, checked
-# the same way as -N. At least one root is required.
+# the same way as -N; -B names a backup folder that need not be a mount point, such as
+# the overflow folder. At least one root is required.
 # Names that start with ".", "#" or "@" are skipped, so #archive, #staging and @eaDir
 # never count, and neither does lost+found. The script has no defaults: media.sh inventory passes the magnets
 # directory, -O and the roots from config.sh, and VIDEO_EXTS from video_exts.sh in the
@@ -533,6 +534,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="media root that must be a mounted share holding entries; repeatable")
     parser.add_argument("-b", dest="backup_roots", action="append", default=[],
                         help="backup root, mounted and holding entries; repeatable")
+    parser.add_argument("-B", dest="backup_dirs", action="append", default=[],
+                        help="backup folder that need not be a mount point; repeatable")
     parser.add_argument("-O", dest="opdir", help="operational directory (required)")
     parser.add_argument("-t", dest="ratio", type=float, default=DEFAULT_NEAR_RATIO,
                         help=f"near-name similarity from 0 to 1 (default {DEFAULT_NEAR_RATIO})")
@@ -545,7 +548,8 @@ def main(argv: list[str]) -> int:
         print("ERROR: -t must be above 0 and at most 1.", file=sys.stderr)
         return 1
     video_exts = parse_video_exts(os.environ.get(VIDEO_EXTS_VAR, ""))
-    backups = [Root(Path(r), True, True) for r in args.backup_roots]
+    backups = ([Root(Path(r), True, True) for r in args.backup_roots]
+               + [Root(Path(r), False, False) for r in args.backup_dirs])
     roots = [Root(Path(r), True, True) for r in args.nas_roots] + [Root(Path(r), False, False) for r in args.roots]
     roots += backups
     if not args.magnets or not args.opdir or not roots or not video_exts:

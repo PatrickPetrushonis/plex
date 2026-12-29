@@ -21,7 +21,7 @@
 #            share mounted at $NAS_MOUNT. Exits 2 when a file collides or a top-level entry
 #            is not a category folder in the library.
 #   inventory  Runs media_inventory.py: compares the media in the NAS library,
-#            $UNENCODED_DIR, $INPUT_DIR, $ARCHIVE_DIR and $BACKUP_DIR with the magnet files
+#            $UNENCODED_DIR, $INPUT_DIR, $ARCHIVE_DIR, $BACKUP_DIR and $OVERFLOW_DIR with the magnet files
 #            in $MAGNETS_DIR and writes a report to $OUTPUT_DIR/Logs: media with links, media
 #            without links, links without media, library titles with no backup, sizes. It only reads, so -n is refused.
 #            Everything after "inventory" goes to media_inventory.py: -t RATIO and
@@ -135,10 +135,12 @@ case "$COMMAND" in
             echo "ERROR: inventory reads the whole share; NAS_LIBRARY_DIR must equal NAS_MOUNT." >&2
             exit 1
         }
+        OVERFLOW_ARGS=()
+        [[ ! -d "$OVERFLOW_DIR" ]] || OVERFLOW_ARGS=(-B "$OVERFLOW_DIR")
         # -O puts the report in $OUTPUT_DIR/Logs beside the stage and prod logs.
         VIDEO_EXTS="$VIDEO_EXTS" ./media_inventory.py -m "$MAGNETS_DIR" -O "$OUTPUT_DIR" \
             -N "$NAS_MOUNT" -r "$UNENCODED_DIR" -r "$INPUT_DIR" -r "$ARCHIVE_DIR" -b "$BACKUP_DIR" \
-            ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+            ${OVERFLOW_ARGS[@]+"${OVERFLOW_ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
         ;;
     magnet)
         # -O puts Magnet.log and its lock beside the ingest's under $DOWNLOADS_BASE.
