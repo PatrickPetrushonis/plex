@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # media.sh: Runs a pipeline stage with the settings in config.sh.
 #
-# Usage: ./media.sh <encode|rename|ingest|release|stage|prod|inventory> [-n] [release and inventory options and items]
+# Usage: ./media.sh <encode|rename|ingest|release|stage|prod|inventory|magnet> [-n] [release, inventory and magnet arguments]
 #   encode   Runs media_encode.sh on $INPUT_DIR.
 #   rename   Runs media_rename.sh on $DOWNLOADS_INPUT_DIR, renaming the files into Plex naming.
 #   ingest   Runs media_ingest.sh: previews the rename of $DOWNLOADS_INPUT_DIR,
@@ -27,6 +27,10 @@
 #            Everything after "inventory" goes to media_inventory.py: -t RATIO, -v, and
 #            more -r roots. Needs the share mounted at $NAS_MOUNT, and
 #            $NAS_LIBRARY_DIR equal to $NAS_MOUNT.
+#   magnet   Runs media_magnet.py: writes the magnet link of an added torrent to
+#            $MAGNETS_DIR/<Category>/<Title>.md, or $MAGNETS_DIR/#review/. Arguments:
+#            -- NAME HASH_V1 [HASH_V2 [ID]]. qBittorrent "Run external program on
+#            torrent added": media.sh magnet -- "%N" "%I" "%J" "%K"
 #   -n      Dry run: preview only, writes nothing and renames nothing. Run this first.
 #   -h       Show this help
 #
@@ -59,10 +63,10 @@ MODE="LIVE"
 END_OF_OPTIONS=0
 while (( $# )); do
     arg="$1"; shift
-    # After "release" or "inventory", every argument except -n and -h belongs to that
+    # After "release", "inventory" or "magnet", every argument except -n and -h belongs to that
     # command's script: an item name is never read as a command, and "--" ends option
     # parsing.
-    if [[ "$COMMAND" == "release" || "$COMMAND" == "inventory" ]]; then
+    if [[ "$COMMAND" == "release" || "$COMMAND" == "inventory" || "$COMMAND" == "magnet" ]]; then
         if (( END_OF_OPTIONS )); then
             PASS_ARGS+=("$arg")
             continue
@@ -78,15 +82,15 @@ while (( $# )); do
     case "$arg" in
         -n) DRY_ARGS=(-n); MODE="DRY RUN" ;;
         -h|--help) usage ;;
-        encode|rename|ingest|release|stage|prod|inventory)
+        encode|rename|ingest|release|stage|prod|inventory|magnet)
             [[ -z "$COMMAND" ]] || { echo "ERROR: more than one command: $COMMAND, $arg" >&2; exit 1; }
             COMMAND="$arg" ;;
         *) echo "ERROR: unknown argument: $arg" >&2
-           echo "Usage: $0 <encode|rename|ingest|release|stage|prod|inventory> [-n]" >&2
+           echo "Usage: $0 <encode|rename|ingest|release|stage|prod|inventory|magnet> [-n]" >&2
            exit 1 ;;
     esac
 done
-[[ -n "$COMMAND" ]] || { echo "Usage: $0 <encode|rename|ingest|release|stage|prod|inventory> [-n]" >&2; exit 1; }
+[[ -n "$COMMAND" ]] || { echo "Usage: $0 <encode|rename|ingest|release|stage|prod|inventory|magnet> [-n]" >&2; exit 1; }
 if [[ "$COMMAND" == "inventory" && "$MODE" == "DRY RUN" ]]; then
     echo "ERROR: inventory only reads and writes a report; it has no -n." >&2
     exit 1
@@ -135,5 +139,10 @@ case "$COMMAND" in
         VIDEO_EXTS="$VIDEO_EXTS" ./media_inventory.py -m "$MAGNETS_DIR" -O "$OUTPUT_DIR" \
             -N "$NAS_MOUNT" -r "$UNENCODED_DIR" -r "$INPUT_DIR" -r "$ARCHIVE_DIR" \
             ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+        ;;
+    magnet)
+        # -O puts Magnet.log and its lock beside the ingest's under $DOWNLOADS_BASE.
+        ./media_magnet.py -m "$MAGNETS_DIR" -O "$DOWNLOADS_BASE" \
+            ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
         ;;
 esac

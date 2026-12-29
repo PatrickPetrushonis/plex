@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # config.sh: Paths and settings for media.sh. Source, don't run directly.
-# VIDEOS_BASE, DOWNLOADS_BASE, NAS_MOUNT, CRF, PRESET, TUNE, MAX_COPY_KBPS, MAX_OUTPUT_GB and
-# STAGE_SETTLE_SECONDS take overrides at call time, e.g.:
+# VIDEOS_BASE, DOWNLOADS_BASE, BACKUP_BASE, NAS_MOUNT, CRF, PRESET, TUNE, MAX_COPY_KBPS,
+# MAX_OUTPUT_GB and STAGE_SETTLE_SECONDS take overrides at call time, e.g.:
 #   VIDEOS_BASE=/mnt/scratch/Videos ./media.sh encode
 #   DOWNLOADS_BASE=/mnt/scratch/Downloads ./media.sh rename
+#   BACKUP_BASE=/mnt/scratch/backup ./media.sh encode -n
 #   NAS_MOUNT=/mnt/other/plexmedia ./media.sh stage -n
 #   CRF=18 PRESET=slow ./media.sh encode
 #   TUNE=animation MAX_COPY_KBPS=0 ./media.sh encode
 #   MAX_OUTPUT_GB=0 ./media.sh encode
-# The directories below derive from the three base variables; a direct override is ignored.
+# The directories below derive from the four base variables; a direct override is ignored.
 #
 # shellcheck disable=SC2034
 # File-wide: INPUT_DIR, UNENCODED_DIR, MAGNETS_DIR, DOWNLOADS_INPUT_DIR,
@@ -17,6 +18,8 @@
 
 : "${VIDEOS_BASE:=$HOME/Videos}"
 : "${DOWNLOADS_BASE:=$HOME/Downloads}"
+# Video backup pool: encoded sources (media_encode.sh -A) and the magnet files.
+: "${BACKUP_BASE:=$HOME/backup/videos}"
 # Mount point of the NAS share (see nas_setup_mount.sh). The share root, not a
 # subpath: nas_setup_mount.sh refuses a "#" in a subpath, so the "#staging"
 # folder name is added below instead.
@@ -25,10 +28,10 @@
 INPUT_DIR="$VIDEOS_BASE/input"
 OUTPUT_DIR="$VIDEOS_BASE/output"
 ARCHIVE_DIR="$VIDEOS_BASE/encoded"
-BACKUP_DIR="$VIDEOS_BASE/backup"
+BACKUP_DIR="$BACKUP_BASE"
 UNENCODED_DIR="$VIDEOS_BASE/unencoded"
 # Magnet files, <Category>/<Name>.md, that media_inventory.py compares with the media.
-MAGNETS_DIR="$VIDEOS_BASE/#magnets"
+MAGNETS_DIR="$BACKUP_BASE/#magnets"
 
 DOWNLOADS_INPUT_DIR="$DOWNLOADS_BASE/Complete"
 
