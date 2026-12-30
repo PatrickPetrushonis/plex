@@ -547,6 +547,7 @@ CURRENT_EXPECTED_SECONDS=""
 # output and the stderr capture, prints the summary labelled ABORTED, and exits
 # 1 (which fires the EXIT trap that removes the lock and the stripped-subtitle
 # scratch directory). SIG is the signal name used in the messages.
+# shellcheck disable=SC2317  # reached through a trap
 cleanup() {
     local SIG="$1"
     echo "" >&2
@@ -896,6 +897,7 @@ SUB_TMP_DIR=""
 # doesn't leave stripped copies behind - the same reasoning
 # script_style_guide.md section 5 applies to restoring any state on exit,
 # not just locks.
+# shellcheck disable=SC2317  # reached through a trap
 cleanup_sub_tmp() {
     [[ -n "$SUB_TMP_DIR" && -d "$SUB_TMP_DIR" ]] || return 0
     rm -rf -- "$SUB_TMP_DIR" 2>/dev/null || true
@@ -1148,6 +1150,7 @@ move_into_backup() {
     }
 
     echo " Backup  -> ${DEST}${LABEL}"
+    echo " Backup OK"
     log "BACKED UP: $(basename "$SRC")${LABEL}"
 }
 
@@ -1518,6 +1521,20 @@ log_ffmpeg_warnings() {
         | sort -u)
 }
 
+# -- print_ffmpeg_stderr --------------------------------------------------------------
+# Prints the captured ffmpeg stderr file $1 to stderr without two probe messages:
+# the Dolby Vision enhancement-layer block mapping (68766345) and the PGS subtitle
+# "codec parameters" message with its "Consider increasing" line.
+print_ffmpeg_stderr() {
+    [[ -s "$1" ]] || return 0
+    awk '
+        /unknown Block Addition Mapping type 68766345/ { next }
+        /Could not find codec parameters for stream .*hdmv_pgs_subtitle/ { pgs = 1; next }
+        pgs && /^Consider increasing the value for the .analyzeduration./ { pgs = 0; next }
+        { pgs = 0; print }
+    ' "$1" >&2
+}
+
 # -- verify_sdr_output ----------------------------------------------------------------
 # Probes the video stream of an encoded file. Returns 0 if its colour transfer
 # is not PQ or HLG, 1 if it is (or if ffprobe fails). Sets OUTPUT_DOVI to 1 if
@@ -1669,7 +1686,9 @@ execute_encode() {
         JOB_LABEL+=" (+$(( ${#CURRENT_PARTS[@]} - 1 )) more parts)"
     fi
 
-    echo " Running ffmpeg..."
+    if (( ${#CAP_PASS1_ARGS[@]} == 0 )); then
+        echo " Running ffmpeg..."
+    fi
     log "PROCESSING: $JOB_LABEL"
     local FILE_START
     FILE_START=$(date +%s)
@@ -1751,7 +1770,8 @@ execute_encode() {
     local FFMPEG_RC=$?
     CURRENT_FFMPEG_PID=""
 
-    [[ -s "$STDERR_CAPTURE" ]] && cat "$STDERR_CAPTURE" >&2
+    # A failed encode prints the unfiltered stderr in its own branch below.
+    (( FFMPEG_RC )) || print_ffmpeg_stderr "$STDERR_CAPTURE"
     log_ffmpeg_warnings "$STDERR_CAPTURE" "$INPUT"
 
     if [[ $FFMPEG_RC -eq 0 ]]; then
@@ -1773,9 +1793,12 @@ execute_encode() {
             discard_encode_artifacts "$OUTPUT_TMP" "$STDERR_CAPTURE"
             return 1
         fi
-        if (( OUTPUT_DOVI )); then
-            echo " WARNING: output carries a Dolby Vision configuration record" >&2
-            log "DOVI WARNING: $(basename "$INPUT") | output carries a Dolby Vision configuration record"
+        # A stream copy keeps the source's record, which describes the copied video.
+        if (( OUTPUT_DOVI )) && [[ " ${_FF[*]} " == *" libx264 "* ]]; then
+            echo " ERROR: re-encoded output carries a Dolby Vision configuration record; not promoted, source and sidecars untouched" >&2
+            log "FAILED (Dolby Vision record in output): $INPUT"
+            discard_encode_artifacts "$OUTPUT_TMP" "$STDERR_CAPTURE"
+            return 1
         fi
         if ! verify_subtitle_count "$OUTPUT_TMP" "$EXPECTED_SUBS"; then
             echo " ERROR: output has ${SUB_COUNT_ACTUAL:-an unreadable number of} subtitle streams, expected $EXPECTED_SUBS; not promoted, source and sidecars untouched" >&2
@@ -1828,15 +1851,15 @@ execute_encode() {
         FILE_END=$(date +%s)
         FILE_DUR=$(( FILE_END - FILE_START ))
 
-        # Capture file sizes for log: use MB for readability
+        # File sizes for the log, in decimal MB (1 MB = 1,000,000 bytes).
         local SRC_BYTES=0 OUT_BYTES SRC_MB OUT_MB _part _part_bytes
         for _part in "${CURRENT_PARTS[@]}"; do
             _part_bytes=$(stat -c '%s' "$_part" 2>/dev/null || echo 0)
             SRC_BYTES=$(( SRC_BYTES + _part_bytes ))
         done
         OUT_BYTES=$(stat -c '%s' "$OUTPUT" 2>/dev/null || echo 0)
-        SRC_MB=$(( SRC_BYTES / 1024 / 1024 ))
-        OUT_MB=$(( OUT_BYTES / 1024 / 1024 ))
+        SRC_MB=$(( SRC_BYTES / 1000000 ))
+        OUT_MB=$(( OUT_BYTES / 1000000 ))
 
         # Percentage size change relative to source (sign derived from a direct
         # byte comparison, not from a truncated division: integer division
@@ -2481,6 +2504,9 @@ process_file() {
     execute_encode "$INPUT" "$OUTPUT" "$OUTPUT_TMP" "$OUTPUT_DIR_FOR_FILE" "$ROOT" "${VID_CODEC_LABEL:-$VID_CODEC}" FF_ARGS CONTAINER_FLAGS BACKUP_LINES "$SUB_OUT_IDX" SIDECAR_FF SIDECAR_JOBS
 }
 
+# The braces make bash parse everything below before running it, so an edit to this
+# file during a run cannot shift what runs after the loop.
+{
 # -- Main loop -------------------------------------------------------------------------
 for (( i=0; i<${#ALL_FILES[@]}; i++ )); do
     process_file "${ALL_FILES[$i]}" "${ALL_ROOTS[$i]}" && _RC=0 || _RC=$?
@@ -2514,3 +2540,5 @@ else
 fi
 
 [[ $ENCODE_FAIL -eq 0 ]] || exit 1
+exit 0
+}

@@ -48,7 +48,8 @@ is_hdr_transfer() {
 # never forces a re-encode.
 # Encode path: everything else; PQ/HLG sources are tone-mapped to SDR and
 # tagged bt709, because libx264 writes the source's colour tags into the output
-# header unless they are set explicitly.
+# header unless they are set explicitly. An encoded source with a Dolby Vision record
+# is mapped from a filtergraph output, so the record is not copied to the output.
 build_video_args() {
     # shellcheck disable=SC2178  # false positive: -n declares a fresh nameref scoped to this function, not a reassignment of a prior array
     local -n _FF="$1"
@@ -71,17 +72,17 @@ build_video_args() {
         CAPPED=1
         RATE_ARGS=(-b:v "${TARGET_KBPS}k")
     fi
-    if (( SRC_DOVI )); then
-        echo " WARNING: source carries a Dolby Vision configuration record" >&2
-    fi
-
     if [[ "$VID_CODEC" == "h264" ]] && (( SRC_HEIGHT <= MAX_HEIGHT )) && (( ! NEEDS_SDR )) && (( ! NEEDS_FMT )) && (( ! TOO_HIGH )) && (( ! CAPPED )); then
         echo " Video: COPY (already h264, transfer not PQ/HLG, 8-bit 4:2:0, within ${MAX_HEIGHT}p, ${SRC_KBPS:-unknown} kb/s overall)"
         _FF+=(-map 0:v:0 -c:v copy)
         VID_TITLE="H.264 ${SRC_HEIGHT}p"
     else
-        _FF+=(-map 0:v:0)
-        if [[ "$VID_CODEC" == "hevc" ]]; then
+        if (( SRC_DOVI )); then
+            echo " Dolby Vision: the source's configuration record is dropped from the re-encoded video" >&2
+        else
+            _FF+=(-map 0:v:0)
+        fi
+        if [[ "$VID_CODEC" == "hevc" ]] && (( ! CAPPED )); then
             echo " WARNING: source is HEVC: the x264 re-encode can be larger than the source; the post-encode size check reports the change (see README: HEVC and HDR sources)." >&2
         fi
         if (( SRC_HEIGHT > MAX_HEIGHT )); then
@@ -110,9 +111,15 @@ build_video_args() {
         fi
         echo " Video: ENCODE -> $ENCODE_DESC"
 
+        local VF_JOINED=""
         if (( ${#VF[@]} > 0 )); then
-            local VF_JOINED
             VF_JOINED="$(IFS=,; echo "${VF[*]}")"
+        fi
+        if (( SRC_DOVI )); then
+            # ffmpeg copies a mapped input stream's Dolby Vision record to the output;
+            # a filtergraph output has no input stream to copy it from.
+            _FF+=(-filter_complex "[0:v:0]${VF_JOINED:-null}[vout]" -map "[vout]" -disposition:v:0 default)
+        elif [[ -n "$VF_JOINED" ]]; then
             _FF+=(-vf "$VF_JOINED")
         fi
         _FF+=(

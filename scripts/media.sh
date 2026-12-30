@@ -105,6 +105,9 @@ fi
 
 echo "[$MODE] media.sh $COMMAND"
 
+# The braces and exit make bash parse the dispatch whole and read nothing after it, so
+# an edit to this file during a run has no effect on the run.
+{
 case "$COMMAND" in
     encode)
         ./media_encode.sh ${ENCODER_ARGS[@]+"${ENCODER_ARGS[@]}"} ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} "$INPUT_DIR"
@@ -155,3 +158,5 @@ case "$COMMAND" in
             ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
         ;;
 esac
+exit
+}

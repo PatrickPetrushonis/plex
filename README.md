@@ -332,7 +332,7 @@ Every encoded file's video stream is probed while it is still the `.tmp` file. A
 
 ### HEVC and HDR sources
 
-**HEVC sources** are always re-encoded to x264. The script prints a warning because transcoding HEVC to x264 can produce a larger file.
+**HEVC sources** are always re-encoded to x264. For a source within the size limit, the script prints a warning because transcoding HEVC to x264 can produce a larger file.
 
 **HDR sources are converted to SDR rather than carried through, and tagged explicitly, for these reasons:**
 
@@ -376,7 +376,8 @@ Two-pass runs the decode, scale and tone-map chain twice, so a file over the lim
 
 - **Missing primaries or matrix tags.** A PQ source whose colour primaries and matrix tags are unspecified fails in `zscale` with `no path between colorspaces`. The file is logged `FAILED`, no output is written, and the source is untouched. Reproduced with a PQ-tagged clip that carries no primaries or matrix tag.
 - **HLG.** HLG sources take the same chain; it was run with PQ input only.
-- **Dolby Vision configuration record.** A source's Dolby Vision record is carried onto an encoded output by ffmpeg 6.1.1 (a libx264 output with one was observed), and no verified method strips it at encode time. The script warns when a source or an output carries one. Whether the record alone prevents Roku playback is untested.
+- **Dolby Vision configuration record.** ffmpeg 6.1.1 copies a mapped input stream's Dolby Vision record to the output, a libx264 re-encode included. For a source with a record, the re-encoded video is mapped from a `-filter_complex` output, which carries none. A re-encoded output that has a record is rejected as `FAILED`. A stream copy keeps the source's record.
+- **Filtered ffmpeg messages.** After a successful encode the terminal omits the Dolby Vision enhancement-layer block mapping message (`68766345`) and the PGS subtitle codec-parameter messages.
 - **Mislabelled SDR.** A source with SDR pixels wrongly tagged PQ is tone-mapped like an HDR source, because the tag is the only machine-readable signal.
 - **Existing HDR-sourced outputs.** An output encoded without tone-mapping from an HDR source holds PQ-coded pixels. Re-encode it from the source; a tag rewrite makes it play but leaves the picture misdescribed.
 
