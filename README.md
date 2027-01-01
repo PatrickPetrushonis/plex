@@ -35,6 +35,7 @@ plex/
     ├── subtitle_join.py            Joins SubRip files, shifting each by an offset, for the subtitles of a multi-part movie; called by media_encode.sh
     ├── subtitle_ocr.py             Reads a VobSub pair (.idx and .sub) by OCR into SubRip; called by media_encode.sh
     ├── subtitle_scan_types.sh      Standalone, read-only inventory of embedded subtitle codecs across a directory - no wrapper, no config.sh dependency
+    ├── media_scan_hdr.sh           Lists h264 MKVs with a PQ or HLG colour transfer
     ├── lang_table.sh               Shared language-code loader (bash side)
     ├── lang_table.tsv              Canonical language data (single source of truth)
     ├── video_exts.sh               Shared: the video file extensions the encoder, renamer, scanner and inventory scan for
