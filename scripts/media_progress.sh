@@ -47,6 +47,7 @@ PROGRESS_ELAPSED=0
 # terminal width. Arguments: frame index (0-3), elapsed seconds, label. Writes
 # to /dev/tty only.
 progress_frame() {
+    # shellcheck disable=SC1003  # the trailing backslash is a literal spinner frame, not an escaped quote
     local frame="$1" elapsed="$2" label="${3:-}" chars='|/-\' text
     printf -v text ' %s  %02d:%02d elapsed' "${chars:frame:1}" "$(( elapsed / 60 ))" "$(( elapsed % 60 ))"
     [[ -z "$label" ]] || text+="  ${label}"

@@ -241,6 +241,7 @@ fail_file() {
 
 # Prints the files under one category folder, NUL-delimited and sorted,
 # skipping names that start with a dot. Argument: category folder path.
+# shellcheck disable=SC2317  # false positive: invoked indirectly through progress_run
 list_category_files() {
     find "$1" -type f ! -name '.*' -print0 | sort -z
 }
